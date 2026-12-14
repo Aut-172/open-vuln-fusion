@@ -329,6 +329,8 @@ class Database:
         hash_payload = dict(envelope.payload)
         if envelope.source == "cisa":
             hash_payload.pop("_catalog", None)
+        if envelope.source == "cnnvd":
+            hash_payload.pop("_document", None)
         content_hash = sha256_bytes(canonical_json(hash_payload))
         now = utc_now()
         with self.transaction() as connection:
@@ -479,9 +481,10 @@ class Database:
                 )
         for weakness in payload.get("weaknesses", []) or payload.get("cwe", []) or []:
             if isinstance(weakness, dict):
-                value = weakness.get("id") or weakness.get("value") or weakness.get("cweId") or weakness.get("description")
+                value = weakness.get("id") or weakness.get("value") or weakness.get("cweId")
                 if not value:
-                    value = ", ".join(description.get("value", "") for description in weakness.get("description", []) if isinstance(description, dict))
+                    descriptions = weakness.get("description", [])
+                    value = ", ".join(description.get("value", "") for description in descriptions if isinstance(description, dict)) if isinstance(descriptions, list) else str(descriptions)
             else:
                 value = str(weakness)
             if value:

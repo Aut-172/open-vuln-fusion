@@ -43,6 +43,17 @@ class CnnvdXmlTests(unittest.TestCase):
                 self.assertEqual(connection.execute("SELECT count(*) FROM severity_assessments").fetchone()[0], 2)
                 self.assertEqual(connection.execute("SELECT count(*) FROM affected_assertions").fetchone()[0], 1)
 
+    def test_document_publication_date_does_not_create_revision(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "data.db", Path(directory) / "raw")
+            original = FIXTURE.read_bytes()
+            changed = original.replace(b"2025-10-01", b"2025-10-02")
+            first, = CnnvdConnector().records_from_xml(original)
+            second, = CnnvdConnector().records_from_xml(changed)
+            self.assertEqual(ingest_record(db, first)["status"], "created")
+            self.assertEqual(ingest_record(db, second)["status"], "observed")
+            self.assertEqual(len(db.revisions("cnnvd", first.envelope.record_id)), 1)
+
     def test_rejects_foreign_layout_entities_and_missing_identifier(self) -> None:
         connector = CnnvdConnector()
         with self.assertRaises(CnnvdMappingRequired):

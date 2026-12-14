@@ -39,6 +39,16 @@ class IncrementalQualityTests(unittest.TestCase):
                 row = connection.execute("SELECT scheme, score, vector, severity FROM severity_assessments").fetchone()
             self.assertEqual((row["scheme"], row["score"], row["vector"], row["severity"]), ("3.1", 9.8, "CVSS:3.1/X", "CRITICAL"))
 
+    def test_nvd_weakness_description_list(self) -> None:
+        payload = {"id": "CVE-2024-3094", "weaknesses": [{"source": "nvd@nist.gov", "type": "Primary",
+                    "description": [{"lang": "en", "value": "CWE-506"}]}]}
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            ingest_record(db, FetchedRecord(envelope_from_payload("nvd", payload), json.dumps(payload).encode()))
+            with db.connect() as connection:
+                weakness = connection.execute("SELECT weakness_id FROM weakness_assertions").fetchone()[0]
+            self.assertEqual(weakness, "CWE-506")
+
     def test_cisa_catalog_removal_creates_withdrawn_revision(self) -> None:
         with TemporaryDirectory() as directory:
             db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
@@ -58,3 +68,4 @@ class IncrementalQualityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
