@@ -58,7 +58,7 @@ CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展
 
 2026-12-14 在本机 `data/acceptance.db`、`data/acceptance-raw/` 验证：CISA KEV 完整目录 1826 条、NVD 最近更新 39 条均成功入库且无隔离记录；另针对 `CVE-2021-44228` 从 NVD、GitHub 和 OSV 各导入一条官方记录，与 CISA 合并为一个四源聚合视图。四条原始文件的 SHA-256、SQLite `integrity_check` 与外键检查均通过；三个只读 API 端点返回正常。`python -m unittest discover -v` 已通过 39 项。这些是实际联通及有限范围验收，**不是** OSV/NVD/GitHub 全量验收。
 
-本机当时剩余约 8.6 GB 空间，OSV 官方全量 ZIP 的 HTTP `Content-Length` 约 3.36 GB，NVD API 返回约 44.6 万条记录；全量下载还会扩展原始文件和 SQLite 数据，因此没有在当前磁盘上冒险执行。全量验收需先准备足够的额外磁盘空间，并预留匿名 GitHub API 限流所需的运行时间。CNNVD 仍需真实官方 XML/ZIP 包。
+项目所在 C 盘当时剩余约 8.6 GB 空间，OSV 官方全量 ZIP 的 HTTP `Content-Length` 约 3.36 GB，NVD API 返回约 44.6 万条记录；全量下载还会扩展原始文件和 SQLite 数据，因此没有在 C 盘上冒险执行。全量验收应选用容量足够的数据盘，并将系统临时目录（`TEMP`/`TMP`）也指向该盘，同时预留匿名 GitHub API 限流所需的运行时间。CNNVD 仍需真实官方 XML/ZIP 包。
 
 当前有限验收数据已通过 SQLite 在线备份存至 `data/acceptance-backup/acceptance.db`，原始文件压缩至 `data/acceptance-backup/raw.zip`（均被 Git 忽略）。恢复时将数据库放回 `data/acceptance.db`，并把 ZIP 内容解压到 `data/acceptance-raw/`，保持数据库中记录的相对路径；同盘备份不能替代异盘备份。
 
