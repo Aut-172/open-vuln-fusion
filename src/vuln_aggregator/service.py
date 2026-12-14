@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import sqlite3
 from typing import Any, Iterable
 
 from .connectors.base import Connector, FetchedRecord
@@ -51,6 +52,8 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
                         stats["created"] += 1
                     elif result["status"] == "updated":
                         stats["updated"] += 1
+                except sqlite3.OperationalError:
+                    raise
                 except Exception as exc:
                     db.quarantine(connector.source, record.envelope.record_id, str(exc), record.envelope.payload, run_id)
                     stats["quarantined"] += 1

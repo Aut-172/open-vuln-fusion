@@ -68,6 +68,24 @@ class VerificationTests(unittest.TestCase):
             with db.connect() as connection:
                 self.assertEqual(connection.execute("SELECT status FROM sync_runs").fetchone()[0], "failed")
 
+    def test_database_failure_is_not_quarantined(self) -> None:
+        class Source(Connector):
+            source = "osv"
+
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            payload = {"id": "OSV-database-failure"}
+            record = FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode())
+            with patch("vuln_aggregator.service.ingest_record", side_effect=sqlite3.OperationalError("database is locked")):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                    sync_records(db, Source(), [record], cursor_value="2026-12-14T01:00:00Z")
+            self.assertIsNone(db.cursor("osv"))
+            with db.connect() as connection:
+                run = connection.execute("SELECT status, error, quarantined_count FROM sync_runs").fetchone()
+                self.assertEqual((run["status"], run["error"], run["quarantined_count"]),
+                                 ("failed", "database is locked", 0))
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM quarantined_records").fetchone()[0], 0)
+
     def test_old_revision_identifier_is_not_current_match(self) -> None:
         with TemporaryDirectory() as directory:
             db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
