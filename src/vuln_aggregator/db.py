@@ -200,6 +200,7 @@ CREATE INDEX IF NOT EXISTS idx_revision_hash ON source_record_revisions(content_
 CREATE INDEX IF NOT EXISTS idx_revision_record ON source_record_revisions(source_record_id, revision_number);
 CREATE INDEX IF NOT EXISTS idx_reference_url ON reference_assertions(url);
 CREATE INDEX IF NOT EXISTS idx_affected_package ON affected_assertions(package_ecosystem, package_name);
+CREATE INDEX IF NOT EXISTS idx_affected_name_lower ON affected_assertions(lower(package_name));
 CREATE INDEX IF NOT EXISTS idx_version_event_type ON version_events(event_type, version);
 CREATE INDEX IF NOT EXISTS idx_merge_decision_pair ON merge_decisions(left_record_id, right_record_id);
 """

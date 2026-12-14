@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from urllib.request import urlopen
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -54,6 +57,20 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(len(view["sources"]), 2)
             self.assertEqual(len({item["record_id"] for item in view["sources"]}), 2)
             self.assertEqual(len({row["vulnerability_id"] for row in find_vulnerabilities(db, "CVE-2026-1111")}), 1)
+
+    def test_soft_candidates_use_current_indexed_packages(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            def ingest(item):
+                return ingest_record(db, FetchedRecord(envelope_from_payload("osv", item), json.dumps(item).encode()))
+            ingest({"id": "OSV-2026-10", "affected": [{"package": {"name": "demo"}}]})
+            ingest({"id": "OSV-2026-10", "affected": [{"package": {"name": "other"}}]})
+            latest = ingest({"id": "OSV-2026-11", "affected": [{"package": {"name": "DEMO"}}]})
+            self.assertEqual(latest["soft_candidates"], [])
+            with db.connect() as connection:
+                plan = [row["detail"] for row in connection.execute(
+                    "EXPLAIN QUERY PLAN SELECT * FROM affected_assertions WHERE lower(package_name)=?", ("demo",))]
+            self.assertTrue(any("idx_affected_name_lower" in detail for detail in plan))
 
     def test_removed_alias_splits_entity_and_readdition_merges_again(self) -> None:
         with TemporaryDirectory() as directory:
@@ -147,6 +164,25 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(calls[1]["after"], "cursor-1")
         self.assertNotIn("page", calls[1])
         connector.http.close()
+
+    def test_read_only_api_serves_resolved_provenance(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            payload = {"id": "OSV-2026-12", "aliases": ["CVE-2026-0012"]}
+            ingest_record(db, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), create_handler(db))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/vulnerabilities/CVE-2026-0012") as response:
+                    views = json.load(response)
+                self.assertEqual(len(views), 1)
+                self.assertEqual(views[0]["sources"][0]["record_id"], "OSV-2026-12")
+                self.assertTrue(Path(views[0]["sources"][0]["raw_path"]).is_file())
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
 
     def test_cli_cnnvd_offline_import_and_show(self) -> None:
         with TemporaryDirectory() as directory:

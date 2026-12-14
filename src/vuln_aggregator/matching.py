@@ -202,52 +202,36 @@ def generate_hard_decisions(db: Database, source_record_id: str) -> list[dict[st
 
 
 def generate_soft_candidates(db: Database, source_record_id: str) -> list[dict[str, Any]]:
-    """Create review-only candidates; never links records automatically."""
+    """Create review-only candidates using indexed current affected assertions."""
     db.initialize()
     candidates: list[dict[str, Any]] = []
     with db.transaction() as connection:
-        source = connection.execute(
-            "SELECT s.*, r.normalized_json FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id WHERE s.id=?",
-            (source_record_id,),
-        ).fetchone()
-        if not source:
+        names = {row["name"] for row in connection.execute(
+            """SELECT DISTINCT lower(a.package_name) AS name FROM source_records s
+               JOIN affected_assertions a ON a.revision_id=s.current_revision_id
+               WHERE s.id=? AND a.package_name IS NOT NULL""", (source_record_id,),
+        )}
+        if not names:
             return candidates
-        payload = json.loads(source["normalized_json"])
-        package_names = _package_names(payload)
-        if not package_names:
-            return candidates
+        placeholders = ",".join("?" for _ in names)
         rows = connection.execute(
-            "SELECT s.*, r.normalized_json FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id WHERE s.id<>?",
-            (source_record_id,),
+            f"""SELECT DISTINCT s.id, s.source, s.record_key, lower(a.package_name) AS name
+                FROM affected_assertions a JOIN source_records s ON s.current_revision_id=a.revision_id
+                WHERE lower(a.package_name) IN ({placeholders}) AND s.id<>?""",
+            [*sorted(names), source_record_id],
         )
+        overlaps: dict[str, dict[str, Any]] = {}
         for row in rows:
-            other_payload = json.loads(row["normalized_json"])
-            overlap = package_names.intersection(_package_names(other_payload))
-            if not overlap:
-                continue
-            explanation = f"package name overlap only: {', '.join(sorted(overlap))}; manual review required"
+            entry = overlaps.setdefault(row["id"], {"source": row["source"], "record_key": row["record_key"], "names": set()})
+            entry["names"].add(row["name"])
+        for record_id, entry in overlaps.items():
+            explanation = f"package name overlap only: {', '.join(sorted(entry['names']))}; manual review required"
             connection.execute(
                 "INSERT OR IGNORE INTO merge_decisions(id, left_record_id, right_record_id, decision, rule_code, explanation, confidence, created_at) VALUES (?, ?, ?, 'candidate', 'PACKAGE_NAME_OVERLAP', ?, 0.2, ?)",
-                (str(uuid4()), source_record_id, row["id"], explanation, utc_now()),
+                (str(uuid4()), source_record_id, record_id, explanation, utc_now()),
             )
-            candidates.append({"record_id": row["id"], "source": row["source"], "record_key": row["record_key"], "rule_code": "PACKAGE_NAME_OVERLAP"})
+            candidates.append({"record_id": record_id, "source": entry["source"], "record_key": entry["record_key"], "rule_code": "PACKAGE_NAME_OVERLAP"})
     return candidates
-
-
-def _package_names(payload: dict[str, Any]) -> set[str]:
-    names: set[str] = set()
-    for item in payload.get("affected", []) or payload.get("vulnerabilities", []) or []:
-        if not isinstance(item, dict):
-            continue
-        package = item.get("package", item)
-        if isinstance(package, dict) and package.get("name"):
-            names.add(str(package["name"]).lower())
-    configurations = payload.get("configurations", [])
-    for configuration in configurations if isinstance(configurations, list) else []:
-        text = json.dumps(configuration, ensure_ascii=False).lower()
-        if text:
-            names.add(text)
-    return names
 
 
 def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
