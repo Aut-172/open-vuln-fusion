@@ -14,6 +14,7 @@ class CisaKevConnector(Connector):
 
     def __init__(self, client: HttpClient | None = None, settings: Settings | None = None) -> None:
         self.http = client or HttpClient(settings)
+        self.last_raw: bytes | None = None
 
     @staticmethod
     def parse_catalog(payload: dict) -> list[FetchedRecord]:
@@ -33,5 +34,6 @@ class CisaKevConnector(Connector):
 
     def records(self) -> Iterator[FetchedRecord]:
         raw = self.http.get_bytes(self.catalog_url)
+        self.last_raw = raw
         yield from self.parse_catalog(json.loads(raw))
 

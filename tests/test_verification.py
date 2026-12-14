@@ -18,6 +18,7 @@ from vuln_aggregator.db import Database
 from vuln_aggregator.matching import build_resolved_view, find_vulnerabilities
 from vuln_aggregator.schema import envelope_from_payload
 from vuln_aggregator.service import ingest_record, sync_records
+from vuln_aggregator.scheduler import ScheduleState, run_weekly_check
 
 
 class VerificationTests(unittest.TestCase):
@@ -164,6 +165,22 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(calls[1]["after"], "cursor-1")
         self.assertNotIn("page", calls[1])
         connector.http.close()
+
+    def test_weekly_full_check_retries_failures(self) -> None:
+        state = ScheduleState.empty()
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        self.assertEqual(run_weekly_check(None, state, start, lambda db, source, full: {"status": "succeeded"}), [])
+        calls = []
+        def sync(db, source, full=False):
+            calls.append((source, full))
+            return {"status": "failed" if source == "osv" else "succeeded"}
+        later = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        results = run_weekly_check(None, state, later, sync)
+        self.assertEqual(len(results), 3)
+        self.assertEqual(calls, [("nvd", True), ("osv", True), ("github", True)])
+        calls.clear()
+        run_weekly_check(None, state, later, sync)
+        self.assertEqual(calls, [("osv", True)])
 
     def test_read_only_api_serves_resolved_provenance(self) -> None:
         with TemporaryDirectory() as directory:

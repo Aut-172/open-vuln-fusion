@@ -42,17 +42,22 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
     run_id = db.start_sync(connector.source, cursor_start=db.cursor(connector.source), cursor_end=cursor_value)
     stats = {"fetched": 0, "created": 0, "updated": 0, "quarantined": 0}
     try:
-        for record in records:
-            stats["fetched"] += 1
-            try:
-                result = ingest_record(db, record, run_id)
-                if result["status"] == "created":
-                    stats["created"] += 1
-                elif result["status"] == "updated":
-                    stats["updated"] += 1
-            except Exception as exc:
-                db.quarantine(connector.source, record.envelope.record_id, str(exc), record.envelope.payload, run_id)
-                stats["quarantined"] += 1
+        try:
+            for record in records:
+                stats["fetched"] += 1
+                try:
+                    result = ingest_record(db, record, run_id)
+                    if result["status"] == "created":
+                        stats["created"] += 1
+                    elif result["status"] == "updated":
+                        stats["updated"] += 1
+                except Exception as exc:
+                    db.quarantine(connector.source, record.envelope.record_id, str(exc), record.envelope.payload, run_id)
+                    stats["quarantined"] += 1
+        finally:
+            snapshot = getattr(connector, "last_raw", None)
+            if snapshot is not None:
+                db.save_raw(connector.source, snapshot, "application/json", sync_run_id=run_id)
         if stats["quarantined"]:
             db.finish_sync(run_id, False, stats, error="one or more records quarantined")
             return {"run_id": run_id, "status": "failed", **stats}

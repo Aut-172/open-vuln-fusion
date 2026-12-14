@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import hashlib
 from tempfile import TemporaryDirectory
 import json
 import unittest
@@ -48,6 +49,26 @@ class IncrementalQualityTests(unittest.TestCase):
             with db.connect() as connection:
                 weakness = connection.execute("SELECT weakness_id FROM weakness_assertions").fetchone()[0]
             self.assertEqual(weakness, "CWE-506")
+
+    def test_cisa_sync_retains_exact_catalog_snapshot(self) -> None:
+        catalog = {"catalogVersion": "1", "dateReleased": "2026-12-14", "count": 1,
+                   "vulnerabilities": [{"cveID": "CVE-2026-3000"}]}
+        raw = json.dumps(catalog, ensure_ascii=False, indent=2).encode("utf-8")
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            connector = CisaKevConnector()
+            connector.http.get_bytes = lambda url: raw
+            from vuln_aggregator.service import sync_records
+            try:
+                result = sync_records(db, connector, connector.records(), cursor_value="2026-12-14T12:00:00Z")
+            finally:
+                connector.http.close()
+            self.assertEqual(result["status"], "succeeded")
+            with db.connect() as connection:
+                row = connection.execute("SELECT path, sync_run_id FROM raw_artifacts WHERE sha256=?",
+                                         (hashlib.sha256(raw).hexdigest(),)).fetchone()
+            self.assertEqual(Path(row["path"]).read_bytes(), raw)
+            self.assertEqual(row["sync_run_id"], result["run_id"])
 
     def test_cisa_catalog_removal_creates_withdrawn_revision(self) -> None:
         with TemporaryDirectory() as directory:
