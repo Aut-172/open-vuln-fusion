@@ -43,9 +43,11 @@ def run_due(db: Database, state: ScheduleState, now: datetime | None = None,
             results.append({"source": source, "status": "blocked", "reason": "set CNNVD_XML_PATH to an official XML/ZIP snapshot"})
             state.mark_started(source, now)
             continue
-        state.mark_started(source, now)
         try:
-            results.append({"source": source, **sync(db, source)})
+            result = sync(db, source)
+            results.append({"source": source, **result})
+            if result.get("status") == "succeeded":
+                state.mark_started(source, now)
         except Exception as exc:
             results.append({"source": source, "status": "failed", "error": str(exc)})
     return results

@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import json
+import unittest
+
+from vuln_aggregator.api import create_handler
+from vuln_aggregator.cli import main
+from vuln_aggregator.connectors.base import Connector, FetchedRecord, HttpClient
+from vuln_aggregator.connectors.github import GitHubAdvisoryConnector
+from vuln_aggregator.db import Database
+from vuln_aggregator.matching import build_resolved_view, find_vulnerabilities
+from vuln_aggregator.schema import envelope_from_payload
+from vuln_aggregator.service import ingest_record, sync_records
+
+
+class VerificationTests(unittest.TestCase):
+    def test_quarantined_record_never_advances_cursor(self) -> None:
+        class Source(Connector):
+            source = "osv"
+
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            valid = {"id": "OSV-valid"}
+            invalid = {"id": "OSV-invalid", "references": [{"url": {"invalid": "object"}}]}
+            records = [FetchedRecord(envelope_from_payload("osv", item), json.dumps(item).encode()) for item in (valid, invalid)]
+            result = sync_records(db, Source(), records, cursor_value="2026-12-14T01:00:00Z")
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["quarantined"], 1)
+            self.assertIsNone(db.cursor("osv"))
+            with db.connect() as connection:
+                self.assertEqual(connection.execute("SELECT status FROM sync_runs").fetchone()[0], "failed")
+
+    def test_old_revision_identifier_is_not_current_match(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            for item in ({"id": "OSV-2026-a", "aliases": ["CVE-2026-1234"]}, {"id": "OSV-2026-a"}):
+                ingest_record(db, FetchedRecord(envelope_from_payload("osv", item), json.dumps(item).encode()))
+            self.assertEqual(find_vulnerabilities(db, "CVE-2026-1234"), [])
+            self.assertEqual(find_vulnerabilities(db, "OSV-2026-A")[0]["source"], "osv")
+
+    def test_merge_does_not_duplicate_sources(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            def ingest(source, item):
+                return ingest_record(db, FetchedRecord(envelope_from_payload(source, item), json.dumps(item).encode()))
+            first = ingest("osv", {"id": "OSV-2026-1", "aliases": ["CVE-2026-1111"]})
+            second = ingest("github", {"ghsa_id": "GHSA-abcd-efgh-ijkl"})
+            ingest("github", {"ghsa_id": "GHSA-abcd-efgh-ijkl", "cve_id": "CVE-2026-1111"})
+            view = build_resolved_view(db, first["vulnerability_id"])
+            self.assertEqual(len(view["sources"]), 2)
+            self.assertEqual(len({item["record_id"] for item in view["sources"]}), 2)
+            self.assertEqual(len({row["vulnerability_id"] for row in find_vulnerabilities(db, "CVE-2026-1111")}), 1)
+
+    def test_github_public_rest_response_and_incremental_cutoff(self) -> None:
+        connector = GitHubAdvisoryConnector()
+        calls = []
+        def get_json_with_headers(url, headers=None, params=None):
+            calls.append((url, params))
+            return [{"ghsa_id": "GHSA-abcd-efgh-ijkl", "updated_at": "2026-12-14T12:00:00Z",
+                     "cvss_severities": {"cvss_v4": {"score": 8.1, "vector_string": "CVSS:4.0/X"}},
+                     "cwes": [{"cwe_id": "CWE-79"}],
+                     "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "demo"}}]},
+                    {"ghsa_id": "GHSA-qrst-uvwx-yzab", "updated_at": "2026-12-12T12:00:00Z"}], {}
+        connector.http.get_json_with_headers = get_json_with_headers
+        since = datetime(2026, 12, 13, tzinfo=timezone.utc)
+        records = list(connector.reviewed_records(since))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].envelope.payload["cvss"][0]["score"], 8.1)
+        self.assertEqual(records[0].envelope.payload["cwe"][0]["cwe_id"], "CWE-79")
+        self.assertEqual(calls[0][1]["updated"], ">=2026-12-13")
+        connector.http.close()
+
+    def test_github_cursor_pagination_not_page_number(self) -> None:
+        connector = GitHubAdvisoryConnector()
+        calls = []
+        def get_json_with_headers(url, headers=None, params=None):
+            calls.append(dict(params))
+            if "after" not in params:
+                return ([{"ghsa_id": "GHSA-abcd-efgh-ijkl", "updated_at": "2026-12-14T12:00:00Z"}],
+                        {"link": '<https://api.github.com/advisories?after=cursor-1>; rel="next"'})
+            return ([{"ghsa_id": "GHSA-qrst-uvwx-yzab", "updated_at": "2026-12-13T12:00:00Z"}], {})
+        connector.http.get_json_with_headers = get_json_with_headers
+        records = list(connector.reviewed_records())
+        self.assertEqual([record.envelope.record_id for record in records],
+                         ["GHSA-abcd-efgh-ijkl", "GHSA-qrst-uvwx-yzab"])
+        self.assertEqual(calls[1]["after"], "cursor-1")
+        self.assertNotIn("page", calls[1])
+        connector.http.close()
+
+    def test_cli_cnnvd_offline_import_and_show(self) -> None:
+        with TemporaryDirectory() as directory:
+            args = ["--db", str(Path(directory) / "db.sqlite"), "--raw-dir", str(Path(directory) / "raw")]
+            fixture = Path(__file__).with_name("cnnvd_fixture.xml")
+            with patch("builtins.print") as printed:
+                self.assertEqual(main([*args, "ingest-file", "--source", "cnnvd", "--file", str(fixture)]), 0)
+                self.assertEqual(main([*args, "show", "CVE-2025-43346"]), 0)
+            self.assertEqual(json.loads(printed.call_args[0][0])[0]["sources"][0]["source"], "cnnvd")
+
+
+if __name__ == "__main__":
+    unittest.main()
+

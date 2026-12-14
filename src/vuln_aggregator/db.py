@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+from threading import Lock
 from typing import Any, Iterator
 from uuid import uuid4
 
@@ -216,7 +217,7 @@ class ClosingConnection(sqlite3.Connection):
 SOURCE_INFO = {
     "osv": ("OSV", "https://api.osv.dev/v1"),
     "nvd": ("NVD", "https://services.nvd.nist.gov/rest/json/cves/2.0"),
-    "github": ("GitHub Advisory Database", "https://api.github.com/graphql"),
+    "github": ("GitHub Advisory Database", "https://api.github.com/advisories"),
     "cisa": ("CISA KEV", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"),
     "cnnvd": ("CNNVD", None),
 }
@@ -226,6 +227,8 @@ class Database:
     def __init__(self, path: str | Path, raw_root: str | Path = "raw") -> None:
         self.path = Path(path)
         self.raw_root = Path(raw_root)
+        self._init_lock = Lock()
+        self._initialized = False
 
     def connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,14 +239,25 @@ class Database:
         return connection
 
     def initialize(self) -> None:
-        with self.connect() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(SCHEMA)
-            for name, (display_name, base_url) in SOURCE_INFO.items():
-                connection.execute(
-                    "INSERT OR IGNORE INTO data_sources(name, display_name, base_url) VALUES (?, ?, ?)",
-                    (name, display_name, base_url),
-                )
+        if self._initialized:
+            return
+        with self._init_lock:
+            if self._initialized:
+                return
+            with self.connect() as connection:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version > 1:
+                    raise RuntimeError(f"database schema version {version} is newer than supported version 1")
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.executescript(SCHEMA)
+                for name, (display_name, base_url) in SOURCE_INFO.items():
+                    connection.execute(
+                        "INSERT INTO data_sources(name, display_name, base_url) VALUES (?, ?, ?) "
+                        "ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url",
+                        (name, display_name, base_url),
+                    )
+                connection.execute("PRAGMA user_version = 1")
+            self._initialized = True
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

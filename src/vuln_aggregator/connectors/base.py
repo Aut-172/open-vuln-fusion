@@ -40,6 +40,14 @@ class HttpClient:
         except ValueError as exc:
             raise ConnectorError(f"invalid JSON from {url}") from exc
 
+    def get_json_with_headers(self, url: str, headers: dict[str, str] | None = None,
+                              params: dict[str, Any] | None = None) -> tuple[Any, dict[str, str]]:
+        response = self._request("GET", url, headers=headers, params=params)
+        try:
+            return response.json(), dict(response.headers)
+        except ValueError as exc:
+            raise ConnectorError(f"invalid JSON from {url}") from exc
+
     def post_json(self, url: str, json_body: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         response = self._request("POST", url, headers=headers, json=json_body)
         try:

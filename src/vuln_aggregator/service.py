@@ -38,6 +38,7 @@ def ingest_payload(db: Database, source: str, payload: dict[str, Any], raw_bytes
 
 
 def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRecord], cursor_value: str | None = None) -> dict[str, Any]:
+    db.initialize()
     run_id = db.start_sync(connector.source, cursor_start=db.cursor(connector.source), cursor_end=cursor_value)
     stats = {"fetched": 0, "created": 0, "updated": 0, "quarantined": 0}
     try:
@@ -52,6 +53,9 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
             except Exception as exc:
                 db.quarantine(connector.source, record.envelope.record_id, str(exc), record.envelope.payload, run_id)
                 stats["quarantined"] += 1
+        if stats["quarantined"]:
+            db.finish_sync(run_id, False, stats, error="one or more records quarantined")
+            return {"run_id": run_id, "status": "failed", **stats}
         db.finish_sync(run_id, True, stats, cursor_value=cursor_value)
         return {"run_id": run_id, "status": "succeeded", **stats}
     except Exception as exc:
@@ -108,6 +112,7 @@ def _cisa_reconciled_records(db: Database, records: Iterable[FetchedRecord]) -> 
 
 
 def sync_source(db: Database, source: str, full: bool = False) -> dict[str, Any]:
+    db.initialize()
     source = source.lower()
     cursor_end = utc_now()
     if source == "osv":
@@ -123,7 +128,7 @@ def sync_source(db: Database, source: str, full: bool = False) -> dict[str, Any]
             start = datetime.fromisoformat(previous.replace("Z", "+00:00")) if previous else now - timedelta(hours=4)
         except ValueError:
             start = now - timedelta(hours=4)
-        records = connector.pages(start=start - timedelta(minutes=10), end=now)
+        records = connector.pages() if full else connector.pages(start=start - timedelta(minutes=10), end=now)
     elif source == "github":
         connector = GitHubAdvisoryConnector()
         previous = db.cursor(source)
@@ -149,5 +154,6 @@ def sync_source(db: Database, source: str, full: bool = False) -> dict[str, Any]
 
 def show_identifier(db: Database, identifier: str) -> list[dict[str, Any]]:
     from .matching import find_vulnerabilities
-    return [build_resolved_view(db, row["vulnerability_id"]) for row in find_vulnerabilities(db, identifier)]
+    ids = dict.fromkeys(row["vulnerability_id"] for row in find_vulnerabilities(db, identifier))
+    return [build_resolved_view(db, vulnerability_id) for vulnerability_id in ids]
 
