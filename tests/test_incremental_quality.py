@@ -1,22 +1,50 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 import hashlib
 from tempfile import TemporaryDirectory
 import json
 import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import httpx
 
 from vuln_aggregator.connectors.osv import OsvConnector
 from vuln_aggregator.connectors.nvd import NvdConnector
 from vuln_aggregator.connectors.cisa import CisaKevConnector
-from vuln_aggregator.connectors.base import FetchedRecord
+from vuln_aggregator.connectors.base import FetchedRecord, HttpClient
 from vuln_aggregator.db import Database
 from vuln_aggregator.schema import envelope_from_payload
 from vuln_aggregator.service import _cisa_reconciled_records, ingest_record
 
 
 class IncrementalQualityTests(unittest.TestCase):
+    def test_osv_full_download_streams_zip_and_retries(self) -> None:
+        archive = BytesIO()
+        with ZipFile(archive, "w") as output:
+            output.writestr("OSV-2026-1.json", json.dumps({"id": "OSV-2026-1"}))
+            output.writestr("README.txt", "not a record")
+        attempts = []
+
+        def handler(request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, content=archive.getvalue())
+
+        connector = OsvConnector(client=HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler))))
+        connector.http.get_bytes = lambda url: self.fail("full download must not load the ZIP into memory")
+        try:
+            with patch("vuln_aggregator.connectors.base.time.sleep"):
+                records = list(connector.all_records())
+        finally:
+            connector.http.close()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual([record.envelope.record_id for record in records], ["OSV-2026-1"])
+
     def test_osv_modified_csv_is_timestamp_first_and_stops_at_cursor(self) -> None:
         lines = [
             "2026-12-14T02:00:00.000Z,OSV-new",

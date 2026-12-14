@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import random
 import time
-from typing import Any, Iterator
+from typing import Any, BinaryIO, Iterator
 
 import httpx
 
@@ -32,6 +32,33 @@ class HttpClient:
 
     def get_bytes(self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None) -> bytes:
         return self._request("GET", url, headers=headers, params=params).content
+
+    def download_file(self, url: str, destination: BinaryIO) -> None:
+        for attempt in range(self.settings.max_retries + 1):
+            destination.seek(0)
+            destination.truncate()
+            try:
+                with self.client.stream("GET", url, timeout=self.settings.request_timeout) as response:
+                    exhausted = response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0"
+                    if response.status_code == 429 or response.status_code >= 500 or exhausted:
+                        if attempt >= self.settings.max_retries:
+                            response.raise_for_status()
+                        if exhausted and response.headers.get("X-RateLimit-Reset"):
+                            delay = max(1.0, float(response.headers["X-RateLimit-Reset"]) - time.time() + 1.0)
+                        else:
+                            retry_after = response.headers.get("Retry-After")
+                            delay = float(retry_after) if retry_after and retry_after.isdigit() else min(30.0, 2**attempt + random.random())
+                        time.sleep(delay)
+                        continue
+                    response.raise_for_status()
+                    for chunk in response.iter_bytes():
+                        destination.write(chunk)
+                destination.seek(0)
+                return
+            except (httpx.HTTPError, OSError) as exc:
+                if attempt >= self.settings.max_retries:
+                    raise ConnectorError(f"request failed: GET {url}") from exc
+                time.sleep(min(30.0, 2**attempt + random.random()))
 
     def get_json(self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None) -> Any:
         response = self._request("GET", url, headers=headers, params=params)

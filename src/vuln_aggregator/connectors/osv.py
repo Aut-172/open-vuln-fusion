@@ -4,7 +4,8 @@ from io import BytesIO
 import csv
 from datetime import datetime, timezone
 import json
-from typing import Iterator
+from tempfile import TemporaryFile
+from typing import BinaryIO, Iterator
 from zipfile import ZipFile
 
 from .base import Connector, FetchedRecord, HttpClient
@@ -30,8 +31,8 @@ class OsvConnector(Connector):
         raw = self.http.get_bytes(url, headers={"Accept": "application/json"})
         return FetchedRecord(self.parse_record(json.loads(raw)), raw)
 
-    def records_from_zip(self, raw_zip: bytes) -> Iterator[FetchedRecord]:
-        with ZipFile(BytesIO(raw_zip)) as archive:
+    def records_from_zip(self, raw_zip: bytes | BinaryIO) -> Iterator[FetchedRecord]:
+        with ZipFile(BytesIO(raw_zip) if isinstance(raw_zip, bytes) else raw_zip) as archive:
             for name in archive.namelist():
                 if not name.endswith(".json"):
                     continue
@@ -44,7 +45,9 @@ class OsvConnector(Connector):
                     raise ValueError(f"invalid OSV record {name}: {exc}") from exc
 
     def all_records(self) -> Iterator[FetchedRecord]:
-        yield from self.records_from_zip(self.http.get_bytes(self.all_zip_url))
+        with TemporaryFile() as archive:
+            self.http.download_file(self.all_zip_url, archive)
+            yield from self.records_from_zip(archive)
 
     @staticmethod
     def modified_ids(lines: Iterator[str], since: datetime | None = None) -> Iterator[str]:
