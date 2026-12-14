@@ -15,6 +15,7 @@ from vuln_aggregator.db import Database
 from vuln_aggregator.matching import build_resolved_view, find_vulnerabilities
 from vuln_aggregator.schema import envelope_from_payload
 from vuln_aggregator.service import ingest_record, sync_records
+from vuln_aggregator.scheduler import ScheduleState, run_due
 
 
 class CoreTests(unittest.TestCase):
@@ -93,6 +94,17 @@ class CoreTests(unittest.TestCase):
         run_id = self.db.start_sync("osv", cursor_start="old", cursor_end="new")
         self.db.finish_sync(run_id, False, error="network")
         self.assertIsNone(self.db.cursor("osv"))
+
+    def test_schedule_marks_cnnvd_blocked_without_fake_connector(self) -> None:
+        state = ScheduleState.empty()
+        results = run_due(self.db, state, now=None, sync=lambda db, source: {"status": "succeeded"})
+        cnnvd = next(item for item in results if item["source"] == "cnnvd")
+        self.assertEqual(cnnvd["status"], "blocked")
+
+    def test_cisa_catalog_metadata_change_does_not_duplicate_record(self) -> None:
+        self.ingest("cisa", {"cveID": "CVE-2024-0015", "requiredAction": "patch", "_catalog": {"catalogVersion": "1"}})
+        self.ingest("cisa", {"cveID": "CVE-2024-0015", "requiredAction": "patch", "_catalog": {"catalogVersion": "2"}})
+        self.assertEqual(len(self.db.revisions("cisa", "CVE-2024-0015")), 1)
 
     def test_quarantine_is_recorded(self) -> None:
         record_id = self.db.quarantine("cnnvd", None, "missing official mapping", {"raw": True})

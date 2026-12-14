@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import time
+from typing import Callable
+
+from .db import Database
+from .service import sync_source
+
+
+SOURCE_INTERVALS = {
+    "nvd": timedelta(hours=2),
+    "osv": timedelta(hours=4),
+    "github": timedelta(hours=4),
+    "cisa": timedelta(hours=6),
+    "cnnvd": timedelta(days=1),
+}
+
+
+@dataclass
+class ScheduleState:
+    last_run: dict[str, datetime]
+
+    @classmethod
+    def empty(cls) -> "ScheduleState":
+        return cls(last_run={})
+
+    def due_sources(self, now: datetime | None = None) -> list[str]:
+        now = now or datetime.now(timezone.utc)
+        return [source for source, interval in SOURCE_INTERVALS.items() if now - self.last_run.get(source, datetime.min.replace(tzinfo=timezone.utc)) >= interval]
+
+    def mark_started(self, source: str, now: datetime | None = None) -> None:
+        self.last_run[source] = now or datetime.now(timezone.utc)
+
+
+def run_due(db: Database, state: ScheduleState, now: datetime | None = None,
+            sync: Callable[[Database, str], dict] = sync_source) -> list[dict]:
+    results: list[dict] = []
+    for source in state.due_sources(now):
+        if source == "cnnvd":
+            results.append({"source": source, "status": "blocked", "reason": "official XML mapping is not configured"})
+            state.mark_started(source, now)
+            continue
+        state.mark_started(source, now)
+        try:
+            results.append({"source": source, **sync(db, source)})
+        except Exception as exc:
+            results.append({"source": source, "status": "failed", "error": str(exc)})
+    return results
+
+
+def run_forever(db: Database, poll_seconds: int = 60) -> None:
+    state = ScheduleState.empty()
+    while True:
+        run_due(db, state)
+        time.sleep(poll_seconds)
+

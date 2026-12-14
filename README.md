@@ -11,6 +11,7 @@
 - OSV、NVD、GitHub Advisory、CISA KEV 连接器；CNNVD 提供不猜字段的可替换 XML 快照框架。
 - 硬关联、OSV `aliases`、`upstream`/`related` 关系、软候选和来源字段溯源。
 - 只读 JSON API 和 JSON 导出，不要求额外 Web 框架。
+- 内置调度循环：NVD 2 小时、OSV/GitHub 4 小时、CISA 6 小时、CNNVD 每天；CNNVD 未配置正式 XML 映射时安全跳过。
 - CLI 示例：
 
 ```powershell
@@ -19,6 +20,7 @@ python -m vuln_aggregator ingest-file --db data/vulns.db --raw-dir raw --source 
 python -m vuln_aggregator show --db data/vulns.db --raw-dir raw CVE-2024-0001
 python -m vuln_aggregator export --db data/vulns.db --raw-dir raw CVE-2024-0001 --out reports/CVE-2024-0001.json
 python -m vuln_aggregator serve --db data/vulns.db --raw-dir raw
+python -m vuln_aggregator schedule --db data/vulns.db --raw-dir raw --poll-seconds 60
 ```
 
 API 端点：`GET /health`、`GET /vulnerabilities/{identifier}`、`GET /records/{source}/{record_id}/revisions`。

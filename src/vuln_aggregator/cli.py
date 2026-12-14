@@ -42,6 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", default=8000, type=int)
 
+    schedule = subparsers.add_parser("schedule", help="run periodic source synchronization")
+    schedule.add_argument("--poll-seconds", default=60, type=int)
+
     candidates = subparsers.add_parser("candidates", help="show merge decisions for a record")
     candidates.add_argument("source_record_id")
     return parser
@@ -55,7 +58,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"database": str(Path(args.db).resolve()), "raw_dir": str(Path(args.raw_dir).resolve()), "status": "initialized"}, ensure_ascii=False, indent=2))
         return 0
     if args.command == "ingest-file":
-        records = parse_file_records(args.source, args.file)
+        try:
+            records = parse_file_records(args.source, args.file)
+        except Exception as exc:
+            raw = Path(args.file).read_bytes()
+            quarantine_id = db.quarantine(args.source, None, f"schema validation failed: {exc}", raw.decode("utf-8", errors="replace"))
+            print(json.dumps({"status": "quarantined", "quarantine_id": quarantine_id}, ensure_ascii=False))
+            return 0
         results = [ingest_record(db, record) for record in records]
         print(json.dumps({"count": len(results), "results": results}, ensure_ascii=False, indent=2, default=str))
         return 0
@@ -74,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         from .api import serve
         serve(db, args.host, args.port)
+        return 0
+    if args.command == "schedule":
+        from .scheduler import run_forever
+        run_forever(db, args.poll_seconds)
         return 0
     if args.command == "candidates":
         with db.connect() as connection:

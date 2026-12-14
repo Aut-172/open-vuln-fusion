@@ -25,6 +25,16 @@ def ingest_record(db: Database, record: FetchedRecord, sync_run_id: str | None =
     return result
 
 
+def ingest_payload(db: Database, source: str, payload: dict[str, Any], raw_bytes: bytes | None = None,
+                   sync_run_id: str | None = None) -> dict[str, Any]:
+    try:
+        envelope = envelope_from_payload(source, payload)
+    except Exception as exc:
+        quarantine_id = db.quarantine(source, None, f"schema validation failed: {exc}", payload, sync_run_id)
+        return {"status": "quarantined", "quarantine_id": quarantine_id}
+    return ingest_record(db, FetchedRecord(envelope, raw_bytes or json.dumps(payload, ensure_ascii=False).encode()), sync_run_id)
+
+
 def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRecord], cursor_value: str | None = None) -> dict[str, Any]:
     run_id = db.start_sync(connector.source, cursor_start=db.cursor(connector.source), cursor_end=cursor_value)
     stats = {"fetched": 0, "created": 0, "updated": 0, "quarantined": 0}

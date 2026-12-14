@@ -312,7 +312,10 @@ class Database:
         self.initialize()
         raw_bytes = raw_bytes if raw_bytes is not None else canonical_json(envelope.payload)
         artifact_id, _raw_digest, _ = self.save_raw(envelope.source, raw_bytes, content_type, envelope.source_modified_at, sync_run_id)
-        content_hash = sha256_bytes(canonical_json(envelope.payload))
+        hash_payload = dict(envelope.payload)
+        if envelope.source == "cisa":
+            hash_payload.pop("_catalog", None)
+        content_hash = sha256_bytes(canonical_json(hash_payload))
         now = utc_now()
         with self.transaction() as connection:
             source_record = connection.execute(
