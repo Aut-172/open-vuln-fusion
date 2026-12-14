@@ -17,6 +17,11 @@ class CisaKevConnector(Connector):
 
     @staticmethod
     def parse_catalog(payload: dict) -> list[FetchedRecord]:
+        items = payload.get("vulnerabilities")
+        if not isinstance(items, list) or not items:
+            raise ValueError("CISA KEV catalog has no vulnerabilities")
+        if payload.get("count") is not None and int(payload["count"]) != len(items):
+            raise ValueError("CISA KEV catalog count does not match vulnerabilities")
         catalog_meta = {key: payload.get(key) for key in ("title", "catalogVersion", "dateReleased", "count")}
         records: list[FetchedRecord] = []
         for item in payload.get("vulnerabilities", []):

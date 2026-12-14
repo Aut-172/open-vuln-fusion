@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--file", required=True)
 
     sync = subparsers.add_parser("sync", help="sync one official data source")
-    sync.add_argument("--source", required=True, choices=["osv", "nvd", "github", "cisa"])
+    sync.add_argument("--source", required=True, choices=["osv", "nvd", "github", "cisa", "cnnvd"])
     sync.add_argument("--full", action="store_true", help="use a full snapshot where supported")
 
     show = subparsers.add_parser("show", help="show resolved views by identifier")

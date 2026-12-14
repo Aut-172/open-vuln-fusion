@@ -105,6 +105,7 @@ def envelope_from_payload(source: str, payload: dict[str, Any], parser_version: 
     elif source == "cisa":
         record_id = str(payload.get("cveID", ""))
         modified = payload.get("dateReleased", payload.get("catalogVersion"))
+        withdrawn = bool(payload.get("_catalog_removed"))
     elif source == "cnnvd":
         record_id = str(payload.get("cnnvd_id", payload.get("id", "")))
         modified = payload.get("modified")

@@ -7,6 +7,7 @@ from typing import Callable
 
 from .db import Database
 from .service import sync_source
+from .config import Settings
 
 
 SOURCE_INTERVALS = {
@@ -38,8 +39,8 @@ def run_due(db: Database, state: ScheduleState, now: datetime | None = None,
             sync: Callable[[Database, str], dict] = sync_source) -> list[dict]:
     results: list[dict] = []
     for source in state.due_sources(now):
-        if source == "cnnvd":
-            results.append({"source": source, "status": "blocked", "reason": "official XML mapping is not configured"})
+        if source == "cnnvd" and not Settings.from_env().cnnvd_xml_path:
+            results.append({"source": source, "status": "blocked", "reason": "set CNNVD_XML_PATH to an official XML/ZIP snapshot"})
             state.mark_started(source, now)
             continue
         state.mark_started(source, now)

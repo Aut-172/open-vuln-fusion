@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from io import BytesIO
+import csv
+from datetime import datetime, timezone
 import json
 from typing import Iterator
 from zipfile import ZipFile
@@ -44,10 +46,28 @@ class OsvConnector(Connector):
     def all_records(self) -> Iterator[FetchedRecord]:
         yield from self.records_from_zip(self.http.get_bytes(self.all_zip_url))
 
-    def modified_records(self) -> Iterator[FetchedRecord]:
-        raw = self.http.get_bytes(self.modified_ids_url)
-        for line in raw.decode("utf-8").splitlines():
-            record_id = line.strip().split(",")[0]
-            if record_id and record_id.lower() != "id":
+    @staticmethod
+    def modified_ids(lines: Iterator[str], since: datetime | None = None) -> Iterator[str]:
+        """The public CSV is newest-first: timestamp, ID (not ID, timestamp)."""
+        threshold = since.astimezone(timezone.utc) if since else None
+        seen: set[str] = set()
+        for row in csv.reader(lines):
+            if len(row) < 2:
+                raise ValueError("malformed OSV modified_id.csv row")
+            try:
+                modified = datetime.fromisoformat(row[0].replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("invalid OSV modified_id.csv timestamp") from exc
+            if threshold and modified <= threshold:
+                break
+            record_id = row[1].strip()
+            if record_id and record_id not in seen:
+                seen.add(record_id)
+                yield record_id
+
+    def modified_records(self, since: datetime | None = None) -> Iterator[FetchedRecord]:
+        with self.http.client.stream("GET", self.modified_ids_url, timeout=self.http.settings.request_timeout) as response:
+            response.raise_for_status()
+            for record_id in self.modified_ids(response.iter_lines(), since):
                 yield self.fetch_vulnerability(record_id)
 

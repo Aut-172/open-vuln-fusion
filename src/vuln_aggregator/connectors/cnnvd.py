@@ -81,9 +81,8 @@ class CnnvdConnector(Connector):
             if pav is not None:
                 payload["pav_xml"] = ElementTree.tostring(pav, encoding="unicode")
                 payload["pav_uris"] = [uri.text.strip() for uri in pav.iter("PAVUri") if uri.text and uri.text.strip()]
-            raw_item = ElementTree.tostring(item, encoding="utf-8")
             yield FetchedRecord(envelope_from_payload("cnnvd", payload, parser_version="cnnvd-xml-spec-2026"),
-                                raw_item, "application/xml")
+                                raw_xml, "application/xml")
 
     def records_from_zip(self, raw_zip: bytes) -> Iterator[FetchedRecord]:
         with ZipFile(BytesIO(raw_zip)) as archive:

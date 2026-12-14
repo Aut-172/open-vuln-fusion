@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import unittest
+
+from vuln_aggregator.connectors.osv import OsvConnector
+from vuln_aggregator.connectors.nvd import NvdConnector
+from vuln_aggregator.connectors.cisa import CisaKevConnector
+from vuln_aggregator.connectors.base import FetchedRecord
+from vuln_aggregator.db import Database
+from vuln_aggregator.schema import envelope_from_payload
+from vuln_aggregator.service import _cisa_reconciled_records, ingest_record
+
+
+class IncrementalQualityTests(unittest.TestCase):
+    def test_osv_modified_csv_is_timestamp_first_and_stops_at_cursor(self) -> None:
+        lines = [
+            "2026-12-14T02:00:00.000Z,OSV-new",
+            "2026-12-14T01:00:00.000Z,OSV-old",
+        ]
+        since = datetime(2026, 12, 13, 23, tzinfo=timezone.utc)
+        self.assertEqual(list(OsvConnector.modified_ids(iter(lines), since)), ["OSV-new", "OSV-old"])
+        since = datetime(2026, 12, 14, 1, 30, tzinfo=timezone.utc)
+        self.assertEqual(list(OsvConnector.modified_ids(iter(lines), since)), ["OSV-new"])
+
+    def test_nvd_nested_metrics_are_preserved(self) -> None:
+        payload = {"vulnerabilities": [{"cve": {"id": "CVE-2026-1000", "metrics": {
+            "cvssMetricV31": [{"source": "nvd@nist.gov", "type": "Primary", "cvssData": {
+                "version": "3.1", "baseScore": 9.8, "vectorString": "CVSS:3.1/X", "baseSeverity": "CRITICAL"}}]
+        }}}]}
+        record, = NvdConnector.parse_page(payload)
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            ingest_record(db, record)
+            with db.connect() as connection:
+                row = connection.execute("SELECT scheme, score, vector, severity FROM severity_assessments").fetchone()
+            self.assertEqual((row["scheme"], row["score"], row["vector"], row["severity"]), ("3.1", 9.8, "CVSS:3.1/X", "CRITICAL"))
+
+    def test_cisa_catalog_removal_creates_withdrawn_revision(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            first = {"title": "KEV", "catalogVersion": "1", "dateReleased": "2026-12-13", "count": 1,
+                     "vulnerabilities": [{"cveID": "CVE-2026-2000", "product": "demo"}]}
+            record = CisaKevConnector.parse_catalog(first)[0]
+            ingest_record(db, record)
+            second = {"title": "KEV", "catalogVersion": "2", "dateReleased": "2026-12-14", "count": 1,
+                      "vulnerabilities": [{"cveID": "CVE-2026-2001", "product": "other"}]}
+            records = list(_cisa_reconciled_records(db, iter(CisaKevConnector.parse_catalog(second))))
+            removed = next(item for item in records if item.envelope.record_id == "CVE-2026-2000")
+            self.assertTrue(removed.envelope.withdrawn)
+            result = ingest_record(db, removed)
+            self.assertEqual(result["status"], "updated")
+            self.assertTrue(db.current_revision(result["source_record_id"])["withdrawn"])
+
+
+if __name__ == "__main__":
+    unittest.main()

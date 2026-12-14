@@ -11,7 +11,7 @@ from .schema import extract_identifiers, normalize_identifier, utc_now
 
 def _record_vulnerability(connection: sqlite3.Connection, record_id: str) -> sqlite3.Row | None:
     return connection.execute(
-        "SELECT rva.*, v.status FROM record_vulnerability_assertions rva JOIN vulnerabilities v ON v.id=rva.vulnerability_id WHERE rva.source_record_id=? ORDER BY rva.created_at LIMIT 1",
+        "SELECT rva.*, v.status FROM record_vulnerability_assertions rva JOIN vulnerabilities v ON v.id=rva.vulnerability_id WHERE rva.source_record_id=? AND v.status='active' ORDER BY rva.created_at LIMIT 1",
         (record_id,),
     ).fetchone()
 
@@ -37,7 +37,7 @@ def assign_vulnerability(db: Database, source_record_id: str) -> str:
     with db.transaction() as connection:
         existing = _record_vulnerability(connection, source_record_id)
         identifiers = [row["identifier"] for row in connection.execute(
-            "SELECT DISTINCT ia.identifier FROM identifier_assertions ia JOIN source_record_revisions sr ON sr.id=ia.revision_id JOIN source_records s ON s.id=sr.source_record_id WHERE s.id=?",
+            "SELECT DISTINCT ia.identifier FROM identifier_assertions ia JOIN source_record_revisions sr ON sr.id=ia.revision_id JOIN source_records s ON s.current_revision_id=sr.id WHERE s.id=?",
             (source_record_id,),
         )]
         candidate_ids = []
@@ -45,26 +45,29 @@ def assign_vulnerability(db: Database, source_record_id: str) -> str:
             placeholders = ",".join("?" for _ in identifiers)
             candidate_ids = [row["vulnerability_id"] for row in connection.execute(
                 f"""SELECT DISTINCT rva.vulnerability_id FROM record_vulnerability_assertions rva
-                    JOIN identifier_assertions ia ON ia.revision_id IN (SELECT id FROM source_record_revisions WHERE source_record_id=rva.source_record_id)
+                    JOIN source_records other ON other.id=rva.source_record_id
+                    JOIN identifier_assertions ia ON ia.revision_id=other.current_revision_id
+                    JOIN vulnerabilities v ON v.id=rva.vulnerability_id AND v.status='active'
                     WHERE ia.identifier IN ({placeholders}) AND rva.source_record_id<>?""",
                 [*identifiers, source_record_id],
             )]
+        candidate_ids = sorted(set(candidate_ids))
         if existing and candidate_ids:
-            vulnerability_id = existing["vulnerability_id"]
-            winner = candidate_ids[0]
-            if winner != vulnerability_id:
-                _merge_vulnerabilities(connection, winner, vulnerability_id, source_record_id, identifiers)
-                vulnerability_id = winner
-        elif existing:
-            vulnerability_id = existing["vulnerability_id"]
+            vulnerability_id = candidate_ids[0]
+            if existing["vulnerability_id"] != vulnerability_id:
+                _merge_vulnerabilities(connection, vulnerability_id, existing["vulnerability_id"], source_record_id, identifiers)
         else:
-            vulnerability_id = candidate_ids[0] if candidate_ids else _new_vulnerability(connection)
-            rule_code = "EXACT_IDENTIFIER" if candidate_ids else "INITIAL_RECORD"
-            explanation = "shared explicit identifier with an existing source record" if candidate_ids else "first source record for this vulnerability"
-            connection.execute(
-                "INSERT INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, 'member', ?, ?, ?)",
-                (str(uuid4()), source_record_id, vulnerability_id, rule_code, explanation, utc_now()),
-            )
+            vulnerability_id = existing["vulnerability_id"] if existing else (candidate_ids[0] if candidate_ids else _new_vulnerability(connection))
+            if not existing:
+                rule_code = "EXACT_IDENTIFIER" if candidate_ids else "INITIAL_RECORD"
+                explanation = "shared explicit identifier with an existing source record" if candidate_ids else "first source record for this vulnerability"
+                connection.execute(
+                    "INSERT INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, 'member', ?, ?, ?)",
+                    (str(uuid4()), source_record_id, vulnerability_id, rule_code, explanation, utc_now()),
+                )
+        for loser in candidate_ids:
+            if loser != vulnerability_id:
+                _merge_vulnerabilities(connection, vulnerability_id, loser, source_record_id, identifiers)
         _persist_osv_relations(connection, source_record_id)
         return vulnerability_id
 
@@ -85,6 +88,8 @@ def _merge_vulnerabilities(connection: sqlite3.Connection, winner_id: str, loser
             "INSERT OR IGNORE INTO merge_decisions(id, left_record_id, right_record_id, decision, rule_code, explanation, confidence, created_at) VALUES (?, ?, ?, 'merged', 'EXACT_IDENTIFIER_RECONCILIATION', ?, 1.0, ?)",
             (str(uuid4()), trigger_record_id, record["source_record_id"], explanation, utc_now()),
         )
+    connection.execute("DELETE FROM record_vulnerability_assertions WHERE vulnerability_id=?", (loser_id,))
+    connection.execute("DELETE FROM resolved_views WHERE vulnerability_id=?", (loser_id,))
     connection.execute("UPDATE vulnerabilities SET status=? WHERE id=?", (f"merged_into:{winner_id}", loser_id))
 
 
@@ -113,7 +118,7 @@ def generate_hard_decisions(db: Database, source_record_id: str) -> list[dict[st
     decisions: list[dict[str, Any]] = []
     with db.transaction() as connection:
         identifiers = [row["identifier"] for row in connection.execute(
-            "SELECT DISTINCT identifier FROM identifier_assertions WHERE revision_id IN (SELECT id FROM source_record_revisions WHERE source_record_id=?)",
+            "SELECT DISTINCT identifier FROM identifier_assertions WHERE revision_id=(SELECT current_revision_id FROM source_records WHERE id=?)",
             (source_record_id,),
         )]
         if not identifiers:
@@ -121,7 +126,7 @@ def generate_hard_decisions(db: Database, source_record_id: str) -> list[dict[st
         placeholders = ",".join("?" for _ in identifiers)
         rows = connection.execute(
             f"""SELECT DISTINCT s.id, s.source, s.record_key, ia.identifier FROM source_records s
-                JOIN source_record_revisions r ON r.source_record_id=s.id
+                JOIN source_record_revisions r ON r.id=s.current_revision_id
                 JOIN identifier_assertions ia ON ia.revision_id=r.id
                 WHERE ia.identifier IN ({placeholders}) AND s.id<>?""",
             [*identifiers, source_record_id],
@@ -189,7 +194,7 @@ def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
     db.initialize()
     with db.transaction() as connection:
         records = list(connection.execute(
-            """SELECT s.id, s.source, s.record_key, r.id AS revision_id, r.revision_number, r.normalized_json,
+            """SELECT DISTINCT s.id, s.source, s.record_key, r.id AS revision_id, r.revision_number, r.normalized_json,
                       r.content_hash, r.raw_artifact_id, a.path AS raw_path, a.sha256 AS raw_sha256,
                       r.source_modified_at, r.withdrawn
                FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id
@@ -234,9 +239,9 @@ def find_vulnerabilities(db: Database, identifier: str) -> list[dict[str, Any]]:
         rows = connection.execute(
             """SELECT DISTINCT v.id AS vulnerability_id, s.source, s.record_key, ia.identifier
                FROM identifier_assertions ia JOIN source_record_revisions r ON r.id=ia.revision_id
-               JOIN source_records s ON s.id=r.source_record_id
+               JOIN source_records s ON s.current_revision_id=r.id
                JOIN record_vulnerability_assertions rva ON rva.source_record_id=s.id
-               JOIN vulnerabilities v ON v.id=rva.vulnerability_id
+               JOIN vulnerabilities v ON v.id=rva.vulnerability_id AND v.status='active'
                WHERE ia.identifier=? ORDER BY v.id, s.source""",
             (identifier,),
         )

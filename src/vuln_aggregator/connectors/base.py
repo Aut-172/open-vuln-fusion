@@ -33,7 +33,7 @@ class HttpClient:
     def get_bytes(self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None) -> bytes:
         return self._request("GET", url, headers=headers, params=params).content
 
-    def get_json(self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def get_json(self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None) -> Any:
         response = self._request("GET", url, headers=headers, params=params)
         try:
             return response.json()

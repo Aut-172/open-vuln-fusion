@@ -7,12 +7,14 @@ from typing import Any, Iterable
 
 from .connectors.base import Connector, FetchedRecord
 from .connectors.cisa import CisaKevConnector
+from .connectors.cnnvd import CnnvdConnector
 from .connectors.github import GitHubAdvisoryConnector
 from .connectors.nvd import NvdConnector
 from .connectors.osv import OsvConnector
 from .db import Database
 from .matching import assign_vulnerability, build_resolved_view, generate_hard_decisions, generate_soft_candidates
 from .schema import SourceRecordEnvelope, envelope_from_payload, utc_now
+from .config import Settings
 
 
 def ingest_record(db: Database, record: FetchedRecord, sync_run_id: str | None = None) -> dict[str, Any]:
@@ -78,12 +80,41 @@ def parse_file_records(source: str, path: str | Path) -> list[FetchedRecord]:
     return [FetchedRecord(envelope_from_payload(source, payload), raw)]
 
 
+def _cursor_since(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _cisa_reconciled_records(db: Database, records: Iterable[FetchedRecord]) -> Iterable[FetchedRecord]:
+    """Mark removals only after a complete, validated catalog has been consumed."""
+    seen: set[str] = set()
+    for record in records:
+        seen.add(record.envelope.record_id)
+        yield record
+    if not seen:
+        raise ValueError("empty CISA KEV catalog: refusing to mark records removed")
+    with db.connect() as connection:
+        missing = list(connection.execute(
+            """SELECT s.record_key, r.normalized_json FROM source_records s
+               JOIN source_record_revisions r ON r.id=s.current_revision_id
+               WHERE s.source='cisa' AND r.withdrawn=0"""
+        ))
+    for row in missing:
+        if row["record_key"] in seen:
+            continue
+        payload = json.loads(row["normalized_json"])
+        payload["_catalog_removed"] = True
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        yield FetchedRecord(envelope_from_payload("cisa", payload, parser_version="cisa-kev-removal"), raw)
+
+
 def sync_source(db: Database, source: str, full: bool = False) -> dict[str, Any]:
     source = source.lower()
     cursor_end = utc_now()
     if source == "osv":
         connector = OsvConnector()
-        records = connector.all_records() if full else connector.modified_records()
+        previous = db.cursor(source)
+        since = _cursor_since(previous) - timedelta(minutes=10) if previous and not full else None
+        records = connector.all_records() if full or not previous else connector.modified_records(since)
     elif source == "nvd":
         connector = NvdConnector()
         now = datetime.now(timezone.utc)
@@ -95,16 +126,25 @@ def sync_source(db: Database, source: str, full: bool = False) -> dict[str, Any]
         records = connector.pages(start=start - timedelta(minutes=10), end=now)
     elif source == "github":
         connector = GitHubAdvisoryConnector()
-        records = connector.reviewed_records()
+        previous = db.cursor(source)
+        since = _cursor_since(previous) - timedelta(minutes=10) if previous and not full else None
+        records = connector.reviewed_records(since)
     elif source == "cisa":
         connector = CisaKevConnector()
-        records = connector.records()
+        records = _cisa_reconciled_records(db, connector.records())
+    elif source == "cnnvd":
+        path = Settings.from_env().cnnvd_xml_path
+        if not path or not path.exists():
+            raise RuntimeError("CNNVD_XML_PATH is required for offline CNNVD synchronization")
+        connector = CnnvdConnector()
+        records = parse_file_records("cnnvd", path)
     else:
         raise ValueError(f"network sync is not implemented for source {source!r}")
     try:
         return sync_records(db, connector, records, cursor_value=cursor_end)
     finally:
-        connector.http.close()
+        if hasattr(connector, "http"):
+            connector.http.close()
 
 
 def show_identifier(db: Database, identifier: str) -> list[dict[str, Any]]:

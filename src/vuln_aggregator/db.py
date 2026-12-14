@@ -410,7 +410,8 @@ class Database:
             if value:
                 text_fields.append((field, extract_text(value), None))
         if envelope.source == "nvd":
-            for item in payload.get("cve", {}).get("descriptions", []) if isinstance(payload.get("cve"), dict) else []:
+            cve = payload.get("cve", payload)
+            for item in cve.get("descriptions", []) if isinstance(cve, dict) else []:
                 text_fields.append(("description", item.get("value", ""), item.get("lang")))
         for field_name, value, language in text_fields:
             if value:
@@ -421,14 +422,28 @@ class Database:
         severity_values = list(payload.get("severity", [])) if isinstance(payload.get("severity"), list) else [payload.get("severity")]
         if payload.get("cvss"):
             cvss = payload["cvss"]
-            severity_values.extend(cvss if isinstance(cvss, list) else [cvss])
+            cvss_values = cvss if isinstance(cvss, list) else [cvss]
+            severity_values.extend({**item, "_source_field": "cvss"} if isinstance(item, dict) else item for item in cvss_values)
+        if envelope.source == "nvd":
+            for field_name, values in (payload.get("metrics") or {}).items():
+                if not isinstance(values, list):
+                    continue
+                for assessment in values:
+                    data = assessment.get("cvssData", {}) if isinstance(assessment, dict) else {}
+                    if isinstance(data, dict):
+                        severity_values.append({"type": data.get("version", field_name),
+                                                "score": data.get("baseScore"),
+                                                "vector": data.get("vectorString"),
+                                                "severity": data.get("baseSeverity", assessment.get("baseSeverity")),
+                                                "source": assessment.get("source"),
+                                                "metric_type": assessment.get("type"), "_source_field": "nvd.metrics"})
         for severity in severity_values:
             if not isinstance(severity, dict):
                 continue
             connection.execute(
                 "INSERT INTO severity_assessments(id, revision_id, scheme, score, vector, severity, source_field, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(uuid4()), revision_id, severity.get("type", severity.get("version")), severity.get("score", severity.get("baseScore")),
-                 severity.get("vector", severity.get("vectorString")), severity.get("severity"), "severity", json.dumps(severity, ensure_ascii=False)),
+                 severity.get("vector", severity.get("vectorString")), severity.get("severity"), severity.get("_source_field", "severity"), json.dumps(severity, ensure_ascii=False)),
             )
         for affected in _extract_affected(payload, envelope.source):
             affected_id = str(uuid4())
@@ -450,7 +465,9 @@ class Database:
                 )
         for weakness in payload.get("weaknesses", []) or payload.get("cwe", []) or []:
             if isinstance(weakness, dict):
-                value = weakness.get("id") or weakness.get("value") or weakness.get("description")
+                value = weakness.get("id") or weakness.get("value") or weakness.get("cweId") or weakness.get("description")
+                if not value:
+                    value = ", ".join(description.get("value", "") for description in weakness.get("description", []) if isinstance(description, dict))
             else:
                 value = str(weakness)
             if value:
@@ -505,6 +522,4 @@ def _extract_affected(payload: dict[str, Any], source: str) -> list[dict[str, An
             affected.append({"ecosystem": "cnnvd", "name": f"{payload.get('vendor', '')}/{payload.get('product', '')}".strip("/"),
                              "range": None, "fixed_version": None, "events": [], "raw": payload})
     return affected
-
-
 
