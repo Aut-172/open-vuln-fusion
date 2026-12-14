@@ -60,6 +60,15 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(first["vulnerability_id"], second["vulnerability_id"])
         self.assertEqual(len(find_vulnerabilities(self.db, "CVE-2024-0010")), 2)
 
+    def test_late_identifier_reconciles_previously_separate_vulnerabilities(self) -> None:
+        first = self.ingest("osv", {"id": "OSV-2024-16", "aliases": ["CVE-2024-0016"]})
+        second = self.ingest("github", {"ghsa_id": "GHSA-abcd-efgh-uvwx", "summary": "pending mapping"})
+        self.assertNotEqual(first["vulnerability_id"], second["vulnerability_id"])
+        merged = self.ingest("github", {"ghsa_id": "GHSA-abcd-efgh-uvwx", "cve_id": "CVE-2024-0016", "summary": "mapped"})
+        self.assertEqual(merged["vulnerability_id"], first["vulnerability_id"])
+        view = build_resolved_view(self.db, first["vulnerability_id"])
+        self.assertEqual({item["record_id"] for item in view["sources"]}, {"OSV-2024-16", "GHSA-abcd-efgh-uvwx"})
+
     def test_package_overlap_is_not_auto_merged(self) -> None:
         one = self.ingest("osv", {"id": "OSV-2024-4", "affected": [{"package": {"name": "demo"}, "ranges": [{"events": [{"introduced": "0"}]}]}]})
         two = self.ingest("osv", {"id": "OSV-2024-5", "affected": [{"package": {"name": "demo"}, "ranges": [{"events": [{"introduced": "1"}]}]}]})

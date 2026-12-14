@@ -36,8 +36,6 @@ def assign_vulnerability(db: Database, source_record_id: str) -> str:
     db.initialize()
     with db.transaction() as connection:
         existing = _record_vulnerability(connection, source_record_id)
-        if existing:
-            return existing["vulnerability_id"]
         identifiers = [row["identifier"] for row in connection.execute(
             "SELECT DISTINCT ia.identifier FROM identifier_assertions ia JOIN source_record_revisions sr ON sr.id=ia.revision_id JOIN source_records s ON s.id=sr.source_record_id WHERE s.id=?",
             (source_record_id,),
@@ -48,18 +46,46 @@ def assign_vulnerability(db: Database, source_record_id: str) -> str:
             candidate_ids = [row["vulnerability_id"] for row in connection.execute(
                 f"""SELECT DISTINCT rva.vulnerability_id FROM record_vulnerability_assertions rva
                     JOIN identifier_assertions ia ON ia.revision_id IN (SELECT id FROM source_record_revisions WHERE source_record_id=rva.source_record_id)
-                    WHERE ia.identifier IN ({placeholders})""",
-                identifiers,
+                    WHERE ia.identifier IN ({placeholders}) AND rva.source_record_id<>?""",
+                [*identifiers, source_record_id],
             )]
-        vulnerability_id = candidate_ids[0] if candidate_ids else _new_vulnerability(connection)
-        rule_code = "EXACT_IDENTIFIER" if candidate_ids else "INITIAL_RECORD"
-        explanation = "shared explicit identifier with an existing source record" if candidate_ids else "first source record for this vulnerability"
-        connection.execute(
-            "INSERT INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, 'member', ?, ?, ?)",
-            (str(uuid4()), source_record_id, vulnerability_id, rule_code, explanation, utc_now()),
-        )
+        if existing and candidate_ids:
+            vulnerability_id = existing["vulnerability_id"]
+            winner = candidate_ids[0]
+            if winner != vulnerability_id:
+                _merge_vulnerabilities(connection, winner, vulnerability_id, source_record_id, identifiers)
+                vulnerability_id = winner
+        elif existing:
+            vulnerability_id = existing["vulnerability_id"]
+        else:
+            vulnerability_id = candidate_ids[0] if candidate_ids else _new_vulnerability(connection)
+            rule_code = "EXACT_IDENTIFIER" if candidate_ids else "INITIAL_RECORD"
+            explanation = "shared explicit identifier with an existing source record" if candidate_ids else "first source record for this vulnerability"
+            connection.execute(
+                "INSERT INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, 'member', ?, ?, ?)",
+                (str(uuid4()), source_record_id, vulnerability_id, rule_code, explanation, utc_now()),
+            )
         _persist_osv_relations(connection, source_record_id)
         return vulnerability_id
+
+
+def _merge_vulnerabilities(connection: sqlite3.Connection, winner_id: str, loser_id: str,
+                            trigger_record_id: str, identifiers: list[str]) -> None:
+    records = list(connection.execute(
+        "SELECT source_record_id FROM record_vulnerability_assertions WHERE vulnerability_id=?",
+        (loser_id,),
+    ))
+    explanation = f"incremental exact-identifier reconciliation: {', '.join(sorted(identifiers))}"
+    for record in records:
+        connection.execute(
+            "INSERT OR IGNORE INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, 'member', 'MERGED_VULNERABILITY', ?, ?)",
+            (str(uuid4()), record["source_record_id"], winner_id, explanation, utc_now()),
+        )
+        connection.execute(
+            "INSERT OR IGNORE INTO merge_decisions(id, left_record_id, right_record_id, decision, rule_code, explanation, confidence, created_at) VALUES (?, ?, ?, 'merged', 'EXACT_IDENTIFIER_RECONCILIATION', ?, 1.0, ?)",
+            (str(uuid4()), trigger_record_id, record["source_record_id"], explanation, utc_now()),
+        )
+    connection.execute("UPDATE vulnerabilities SET status=? WHERE id=?", (f"merged_into:{winner_id}", loser_id))
 
 
 def _persist_osv_relations(connection: sqlite3.Connection, source_record_id: str) -> None:
