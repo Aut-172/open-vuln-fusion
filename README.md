@@ -68,3 +68,13 @@ CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展
 
 当前有限验收数据已通过 SQLite 在线备份存至 `data/acceptance-backup/acceptance.db`，原始文件压缩至 `data/acceptance-backup/raw.zip`（均被 Git 忽略）。恢复时将数据库放回 `data/acceptance.db`，并把 ZIP 内容解压到 `data/acceptance-raw/`，保持数据库中记录的相对路径；同盘备份不能替代异盘备份。
 
+### E 盘抽样验收（2026-12-14）
+
+- `E:\VulnAggregatorAcceptance\full.db`：CISA 全目录 1826 条和 OSV 官方 ZIP 等间距样本 1001 条的同步批次成功、无隔离。另对 NVD 从全量分页开头取约 2152 条，并导入三条已在 C 盘核验过的官方 NVD、GitHub、OSV 记录；当前合计 NVD 2153、OSV 1002、GitHub 1 条。`CVE-2021-44228` 在 E 盘汇成一个包含四源的视图，三个 API 端点返回 200。
+- `E:\VulnAggregatorAcceptance\github.db`：匿名 GitHub reviewed 公告分页取得 5128 条。NVD 与 GitHub 的全量遍历主动止于抽样规模，批次标记为失败而非伪称全量成功，游标均未推进；这些库的数量不能当作相应来源的完整总数。
+- 抽样过程中曾有 NVD 1 条、GitHub 2 条因数据库锁冲突被记入历史隔离。三条后来离线重放均成功（结果为已有记录的观察），历史隔离审计记录仍保留。代码现将 SQLite 运行错误视作同步失败，不再当作坏数据隔离。
+- 两库 `integrity_check` 为 `ok`，外键检查无异常；`full.db` 的 4983 个原始文件全部通过 SHA-256 校验。GitHub 的 5128 个原始文件中有 5126 个通过校验，另两份公告原文被本机安全软件阻止读取，**不能声称 GitHub 原始文件已完整验收**；未关闭或绕过安全防护。
+- SQLite 在线备份和可读原文 ZIP 放在 `E:\VulnAggregatorAcceptance\sample-acceptance-backup-20261214\`，`raw.zip` 的 10109 个条目通过 ZIP 自检；`manifest.json` 列出两份无法备份的文件。恢复需解压到原 E 盘目录以保持数据库中的绝对路径。该备份不包含 3.36 GB 的 OSV 官方 `all.zip`，同盘备份不具备异盘容灾能力。完整恢复 GitHub 原文前，应先由用户按安全软件提示评估这两份文件，而不是直接设置安全排除项。
+
+`python -m unittest discover -q` 通过 44 项。CNNVD 仍缺真实官方 XML/ZIP 样本，因此只有解析器和合成 fixture 验证，没有真实数据验收。
+
