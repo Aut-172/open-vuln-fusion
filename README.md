@@ -61,5 +61,7 @@ CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展
 
 项目所在 C 盘当时剩余约 8.6 GB 空间，OSV 官方全量 ZIP 的 HTTP `Content-Length` 约 3.36 GB，NVD API 返回约 44.6 万条记录；全量下载还会扩展原始文件和 SQLite 数据，因此没有在 C 盘上冒险执行。全量验收应选用容量足够的数据盘，并将系统临时目录（`TEMP`/`TMP`）也指向该盘，同时预留匿名 GitHub API 限流所需的运行时间。CNNVD 仍需真实官方 XML/ZIP 包。
 
+获准使用 E 盘后，已将官方 OSV `all.zip` 下载并校验 ZIP 目录，路径为 `E:\VulnAggregatorAcceptance\osv-all.zip`，包含 2,701,063 个 JSON 条目、解压内容合计约 17 GB。跨整个压缩包等间距抽样 1,001 条，全部成功导入且无隔离记录，耗时约 80 秒，SQLite 文件约 34 MB、原始文件约 6.6 MB；抽样不推进 OSV 同步游标。按此样本**粗略外推**，全量数据库与原始文件可能超过 100 GB，另需保留压缩包；E 盘下载后仅余约 88 GB，因此未冒险运行 270 万条全量导入。该外推并非全量结果，需更大数据盘或缩小验收范围后继续。
+
 当前有限验收数据已通过 SQLite 在线备份存至 `data/acceptance-backup/acceptance.db`，原始文件压缩至 `data/acceptance-backup/raw.zip`（均被 Git 忽略）。恢复时将数据库放回 `data/acceptance.db`，并把 ZIP 内容解压到 `data/acceptance-raw/`，保持数据库中记录的相对路径；同盘备份不能替代异盘备份。
 
