@@ -76,8 +76,7 @@ CREATE TABLE IF NOT EXISTS source_record_revisions (
     parser_version TEXT NOT NULL,
     raw_artifact_id TEXT NOT NULL REFERENCES raw_artifacts(id),
     withdrawn INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(source_record_id, revision_number),
-    UNIQUE(source_record_id, content_hash)
+    UNIQUE(source_record_id, revision_number)
 );
 CREATE TABLE IF NOT EXISTS source_fetch_observations (
     id TEXT PRIMARY KEY,
@@ -246,18 +245,58 @@ class Database:
                 return
             with self.connect() as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version > 1:
-                    raise RuntimeError(f"database schema version {version} is newer than supported version 1")
+                if version > 2:
+                    raise RuntimeError(f"database schema version {version} is newer than supported version 2")
                 connection.execute("PRAGMA journal_mode = WAL")
                 connection.executescript(SCHEMA)
+                if version < 2:
+                    self._migrate_revisions_v2(connection)
                 for name, (display_name, base_url) in SOURCE_INFO.items():
                     connection.execute(
                         "INSERT INTO data_sources(name, display_name, base_url) VALUES (?, ?, ?) "
                         "ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url",
                         (name, display_name, base_url),
                     )
-                connection.execute("PRAGMA user_version = 1")
+                connection.execute("PRAGMA user_version = 2")
             self._initialized = True
+
+    @staticmethod
+    def _migrate_revisions_v2(connection: sqlite3.Connection) -> None:
+        indexes = list(connection.execute("PRAGMA index_list(source_record_revisions)"))
+        has_unique_hash = any(
+            index[2] and [row[2] for row in connection.execute(f"PRAGMA index_info('{index[1]}')")]
+            == ["source_record_id", "content_hash"] for index in indexes
+        )
+        if not has_unique_hash:
+            return
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            connection.executescript("""
+                BEGIN;
+                CREATE TABLE source_record_revisions_v2 (
+                    id TEXT PRIMARY KEY,
+                    source_record_id TEXT NOT NULL REFERENCES source_records(id),
+                    revision_number INTEGER NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    normalized_json TEXT NOT NULL,
+                    source_modified_at TEXT,
+                    retrieved_at TEXT NOT NULL,
+                    parser_version TEXT NOT NULL,
+                    raw_artifact_id TEXT NOT NULL REFERENCES raw_artifacts(id),
+                    withdrawn INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(source_record_id, revision_number)
+                );
+                INSERT INTO source_record_revisions_v2 SELECT * FROM source_record_revisions;
+                DROP TABLE source_record_revisions;
+                ALTER TABLE source_record_revisions_v2 RENAME TO source_record_revisions;
+                CREATE INDEX idx_revision_hash ON source_record_revisions(content_hash);
+                CREATE INDEX idx_revision_record ON source_record_revisions(source_record_id, revision_number);
+                COMMIT;
+            """)
+            if list(connection.execute("PRAGMA foreign_key_check")):
+                raise RuntimeError("revision migration violated foreign keys")
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

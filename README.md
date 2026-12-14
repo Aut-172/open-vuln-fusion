@@ -47,8 +47,9 @@ CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展
 
 ## 数据与一致性
 
-数据库开启 WAL、外键、索引，并以 `PRAGMA user_version=1` 标记当前模式版本。原始文件放在 `raw/<source>/`、按 SHA-256 去重；`SourceRecord` 的当前修订、历史 `SourceRecordRevision`、`SourceFetchObservation`、隔离记录和同步日志分别保留。聚合视图每个来源都包括 `revision_id`、`raw_path`、`raw_sha256` 与原始字段；不同来源的描述、CVSS、CWE 和受影响范围独立存储。
+数据库开启 WAL、外键、索引，并以 `PRAGMA user_version=2` 标记当前模式版本（自动将旧版修订唯一哈希约束迁移为允许恢复旧内容的新修订）。原始文件放在 `raw/<source>/`、按 SHA-256 去重；`SourceRecord` 的当前修订、历史 `SourceRecordRevision`、`SourceFetchObservation`、隔离记录和同步日志分别保留。聚合视图每个来源都包括 `revision_id`、`raw_path`、`raw_sha256` 与原始字段；不同来源的描述、CVSS、CWE 和受影响范围独立存储。
 
-硬关联只接受当前修订中的 CVE/GHSA/OSV/CNNVD 明确标识与正式映射；OSV `upstream`/`related` 只记录关系。包名重叠仅生成待复核候选。变更来源内容时创建新修订，同内容再次抓取只记观察记录。数据源网络响应和运行时错误会写入失败批次，解析失败的单条记录进入隔离表。
+硬关联只接受当前修订中的 CVE/GHSA/OSV/CNNVD 明确标识与正式映射；OSV `upstream`/`related` 只记录关系。当前修订不再共享硬关联标识时会拆分实体并记录拆分决策；包名重叠仅生成待复核候选。变更来源内容时创建新修订，同内容再次抓取只记观察记录。数据源网络响应和运行时错误会写入失败批次，解析失败的单条记录进入隔离表。
 
 运行 `python -m unittest discover -v` 验证核心归并、时间游标、CNNVD XML/ZIP、CISA 目录移除、来源字段保留和 CLI 查询。测试样本属于合成 fixture，不代表 CNNVD 官网实际数据包。
+

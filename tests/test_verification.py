@@ -55,6 +55,24 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(len({item["record_id"] for item in view["sources"]}), 2)
             self.assertEqual(len({row["vulnerability_id"] for row in find_vulnerabilities(db, "CVE-2026-1111")}), 1)
 
+    def test_removed_alias_splits_entity_and_readdition_merges_again(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            def ingest(source, item):
+                return ingest_record(db, FetchedRecord(envelope_from_payload(source, item), json.dumps(item).encode()))
+            first = ingest("osv", {"id": "OSV-2026-2", "aliases": ["CVE-2026-1234"]})
+            github = ingest("github", {"ghsa_id": "GHSA-abcd-efgh-ijkl", "cve_id": "CVE-2026-1234"})
+            self.assertEqual(first["vulnerability_id"], github["vulnerability_id"])
+            changed = ingest("osv", {"id": "OSV-2026-2"})
+            cve_vulnerability = find_vulnerabilities(db, "CVE-2026-1234")[0]["vulnerability_id"]
+            self.assertNotEqual(changed["vulnerability_id"], cve_vulnerability)
+            self.assertEqual(len(build_resolved_view(db, cve_vulnerability)["sources"]), 1)
+            with db.connect() as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM merge_decisions WHERE decision='split'").fetchone()[0], 1)
+            restored = ingest("osv", {"id": "OSV-2026-2", "aliases": ["CVE-2026-1234"]})
+            self.assertEqual(restored["vulnerability_id"], cve_vulnerability)
+            self.assertEqual(len(build_resolved_view(db, restored["vulnerability_id"])["sources"]), 2)
+
     def test_github_public_rest_response_and_incremental_cutoff(self) -> None:
         connector = GitHubAdvisoryConnector()
         calls = []
@@ -73,6 +91,45 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(records[0].envelope.payload["cwe"][0]["cwe_id"], "CWE-79")
         self.assertEqual(calls[0][1]["updated"], ">=2026-12-13")
         connector.http.close()
+
+    def test_v1_migration_preserves_history_and_allows_revert(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "db.sqlite"
+            db = Database(path, Path(directory) / "raw")
+            for summary in ("initial", "changed"):
+                payload = {"id": "OSV-2026-4", "summary": summary}
+                ingest_record(db, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
+            with db.connect() as connection:
+                connection.execute("PRAGMA foreign_keys = OFF")
+                connection.executescript("""
+                    CREATE TABLE old_revisions (
+                        id TEXT PRIMARY KEY,
+                        source_record_id TEXT NOT NULL REFERENCES source_records(id),
+                        revision_number INTEGER NOT NULL,
+                        content_hash TEXT NOT NULL,
+                        normalized_json TEXT NOT NULL,
+                        source_modified_at TEXT,
+                        retrieved_at TEXT NOT NULL,
+                        parser_version TEXT NOT NULL,
+                        raw_artifact_id TEXT NOT NULL REFERENCES raw_artifacts(id),
+                        withdrawn INTEGER NOT NULL DEFAULT 0,
+                        UNIQUE(source_record_id, revision_number),
+                        UNIQUE(source_record_id, content_hash)
+                    );
+                    INSERT INTO old_revisions SELECT * FROM source_record_revisions;
+                    DROP TABLE source_record_revisions;
+                    ALTER TABLE old_revisions RENAME TO source_record_revisions;
+                    PRAGMA user_version = 1;
+                """)
+            upgraded = Database(path, Path(directory) / "raw")
+            upgraded.initialize()
+            payload = {"id": "OSV-2026-4", "summary": "initial"}
+            ingest_record(upgraded, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
+            self.assertEqual(len(upgraded.revisions("osv", "OSV-2026-4")), 3)
+            with upgraded.connect() as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(list(connection.execute("PRAGMA foreign_key_check")), [])
+                self.assertEqual(connection.execute("SELECT count(*) FROM text_assertions").fetchone()[0], 3)
 
     def test_github_cursor_pagination_not_page_number(self) -> None:
         connector = GitHubAdvisoryConnector()

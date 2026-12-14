@@ -68,6 +68,7 @@ def assign_vulnerability(db: Database, source_record_id: str) -> str:
         for loser in candidate_ids:
             if loser != vulnerability_id:
                 _merge_vulnerabilities(connection, vulnerability_id, loser, source_record_id, identifiers)
+        vulnerability_id = _reconcile_entity(connection, vulnerability_id, source_record_id)
         _persist_osv_relations(connection, source_record_id)
         return vulnerability_id
 
@@ -91,6 +92,65 @@ def _merge_vulnerabilities(connection: sqlite3.Connection, winner_id: str, loser
     connection.execute("DELETE FROM record_vulnerability_assertions WHERE vulnerability_id=?", (loser_id,))
     connection.execute("DELETE FROM resolved_views WHERE vulnerability_id=?", (loser_id,))
     connection.execute("UPDATE vulnerabilities SET status=? WHERE id=?", (f"merged_into:{winner_id}", loser_id))
+
+
+def _reconcile_entity(connection: sqlite3.Connection, vulnerability_id: str, trigger_record_id: str) -> str:
+    members = list(connection.execute(
+        """SELECT s.id, s.first_seen_at, ia.identifier FROM record_vulnerability_assertions rva
+           JOIN source_records s ON s.id=rva.source_record_id
+           LEFT JOIN identifier_assertions ia ON ia.revision_id=s.current_revision_id
+           WHERE rva.vulnerability_id=? ORDER BY s.first_seen_at, s.id""",
+        (vulnerability_id,),
+    ))
+    ordered_ids = list(dict.fromkeys(row["id"] for row in members))
+    if len(ordered_ids) <= 1:
+        return vulnerability_id
+    roots = {record_id: record_id for record_id in ordered_ids}
+
+    def root(record_id: str) -> str:
+        while roots[record_id] != record_id:
+            record_id = roots[record_id]
+        return record_id
+
+    first_for_identifier: dict[str, str] = {}
+    for row in members:
+        identifier = row["identifier"]
+        if not identifier:
+            continue
+        if identifier in first_for_identifier:
+            roots[root(row["id"])] = root(first_for_identifier[identifier])
+        else:
+            first_for_identifier[identifier] = row["id"]
+    groups: dict[str, list[str]] = {}
+    for record_id in ordered_ids:
+        groups.setdefault(root(record_id), []).append(record_id)
+    if len(groups) == 1:
+        return vulnerability_id
+    kept = next(group for group in groups.values() if ordered_ids[0] in group)
+    trigger_vulnerability = vulnerability_id
+    for group in groups.values():
+        if group is kept:
+            continue
+        new_id = _new_vulnerability(connection)
+        for record_id in group:
+            connection.execute("DELETE FROM record_vulnerability_assertions WHERE source_record_id=? AND vulnerability_id=?",
+                               (record_id, vulnerability_id))
+            connection.execute(
+                """INSERT INTO record_vulnerability_assertions
+                   (id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at)
+                   VALUES (?, ?, ?, 'member', 'SPLIT_CURRENT_IDENTIFIERS', ?, ?)""",
+                (str(uuid4()), record_id, new_id, "current revisions no longer share an explicit identifier", utc_now()),
+            )
+        connection.execute(
+            """INSERT OR IGNORE INTO merge_decisions
+               (id, left_record_id, right_record_id, decision, rule_code, explanation, confidence, created_at)
+               VALUES (?, ?, ?, 'split', 'IDENTIFIER_REMOVED', ?, 1.0, ?)""",
+            (str(uuid4()), group[0], kept[0], "current revisions no longer share an explicit identifier", utc_now()),
+        )
+        if trigger_record_id in group:
+            trigger_vulnerability = new_id
+    connection.execute("DELETE FROM resolved_views WHERE vulnerability_id=?", (vulnerability_id,))
+    return trigger_vulnerability
 
 
 def _persist_osv_relations(connection: sqlite3.Connection, source_record_id: str) -> None:
