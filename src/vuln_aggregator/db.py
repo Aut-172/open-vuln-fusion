@@ -420,7 +420,8 @@ class Database:
                 )
         severity_values = payload.get("severity", []) if isinstance(payload.get("severity"), list) else [payload.get("severity")]
         if payload.get("cvss"):
-            severity_values.append(payload["cvss"])
+            cvss = payload["cvss"]
+            severity_values.extend(cvss if isinstance(cvss, list) else [cvss])
         for severity in severity_values:
             if not isinstance(severity, dict):
                 continue

@@ -70,11 +70,12 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(row["decision"], "candidate")
 
     def test_osv_relations_are_not_merge(self) -> None:
-        one = self.ingest("osv", {"id": "OSV-2024-6", "upstream": ["OSV-2024-7"], "related": ["OSV-2024-8"]})
+        one = self.ingest("osv", {"id": "OSV-2024-6", "upstream": ["CVE-2024-0007"], "related": ["CVE-2024-0008"]})
         self.assertEqual(len(self.db.revisions("osv", "OSV-2024-6")), 1)
         with self.db.connect() as connection:
             rows = connection.execute("SELECT relation_type FROM source_relations WHERE source_record_id=? ORDER BY relation_type", (one["source_record_id"],)).fetchall()
         self.assertEqual([row["relation_type"] for row in rows], ["related", "upstream"])
+        self.assertEqual(find_vulnerabilities(self.db, "CVE-2024-0007"), [])
 
     def test_cvss_assessments_are_preserved_per_revision(self) -> None:
         self.ingest("nvd", {"id": "CVE-2024-0011", "cvss": {"version": "3.1", "baseScore": 9.8}})
@@ -82,6 +83,12 @@ class CoreTests(unittest.TestCase):
         with self.db.connect() as connection:
             rows = connection.execute("SELECT score FROM severity_assessments ORDER BY score").fetchall()
         self.assertEqual([row["score"] for row in rows], [9.1, 9.8])
+
+    def test_github_cvss_list_is_preserved(self) -> None:
+        self.ingest("github", {"ghsa_id": "GHSA-abcd-efgh-qrst", "cvss": [{"version": "3.1", "score": 8.8}, {"version": "4.0", "score": 7.5}]})
+        with self.db.connect() as connection:
+            rows = connection.execute("SELECT score FROM severity_assessments ORDER BY score").fetchall()
+        self.assertEqual([row["score"] for row in rows], [7.5, 8.8])
 
     def test_cisa_change_creates_revision(self) -> None:
         first = {"cveID": "CVE-2024-0012", "requiredAction": "patch", "dateReleased": "2024-01-01"}

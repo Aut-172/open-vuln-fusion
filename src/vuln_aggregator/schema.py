@@ -64,8 +64,6 @@ def extract_identifiers(payload: dict[str, Any], source: str) -> set[str]:
         for key in ("id", "cnnvd_id", "cnnvdId", "cve", "cve_id"):
             if payload.get(key):
                 identifiers.add(normalize_identifier(str(payload[key])))
-    text = extract_text(payload)
-    identifiers.update(normalize_identifier(match) for match in IDENTIFIER_RE.findall(text))
     return identifiers
 
 
