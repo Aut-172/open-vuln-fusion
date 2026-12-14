@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from vuln_aggregator.connectors.base import FetchedRecord
+from vuln_aggregator.connectors.cisa import CisaKevConnector
+from vuln_aggregator.connectors.cnnvd import CnnvdConnector, CnnvdMappingRequired
+from vuln_aggregator.connectors.github import GitHubAdvisoryConnector
+from vuln_aggregator.connectors.nvd import NvdConnector
+from vuln_aggregator.connectors.osv import OsvConnector
+from vuln_aggregator.db import Database
+from vuln_aggregator.matching import build_resolved_view, find_vulnerabilities
+from vuln_aggregator.schema import envelope_from_payload
+from vuln_aggregator.service import ingest_record, sync_records
+
+
+class CoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.db = Database(root / "vulns.db", root / "raw")
+        self.db.initialize()
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def ingest(self, source: str, payload: dict) -> dict:
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
+        return ingest_record(self.db, FetchedRecord(envelope_from_payload(source, payload), raw))
+
+    def test_duplicate_osv_is_one_revision(self) -> None:
+        payload = {"id": "OSV-2024-1", "aliases": ["CVE-2024-0001"], "summary": "demo"}
+        first = self.ingest("osv", payload)
+        second = self.ingest("osv", payload)
+        self.assertEqual(first["status"], "created")
+        self.assertEqual(second["status"], "observed")
+        self.assertEqual(len(self.db.revisions("osv", "OSV-2024-1")), 1)
+
+    def test_changed_osv_preserves_old_revision(self) -> None:
+        self.ingest("osv", {"id": "OSV-2024-2", "summary": "old"})
+        self.ingest("osv", {"id": "OSV-2024-2", "summary": "new"})
+        revisions = self.db.revisions("osv", "OSV-2024-2")
+        self.assertEqual([row["revision_number"] for row in revisions], [1, 2])
+        self.assertIn('"old"', revisions[0]["normalized_json"])
+
+    def test_normalized_hash_ignores_json_key_order(self) -> None:
+        self.ingest("osv", {"id": "OSV-2024-3", "summary": "same", "aliases": ["CVE-2024-3"]})
+        self.ingest("osv", {"aliases": ["CVE-2024-3"], "summary": "same", "id": "OSV-2024-3"})
+        self.assertEqual(len(self.db.revisions("osv", "OSV-2024-3")), 1)
+
+    def test_nvd_and_github_same_cve_share_vulnerability(self) -> None:
+        nvd = {"id": "CVE-2024-0010", "descriptions": [{"lang": "en", "value": "nvd"}], "cvss": {"version": "3.1", "baseScore": 9.8}}
+        github = {"ghsa_id": "GHSA-abcd-efgh-ijkl", "cve_id": "CVE-2024-0010", "summary": "github", "cvss": {"version": "3.1", "score": 9.1}}
+        first = self.ingest("nvd", nvd)
+        second = self.ingest("github", github)
+        self.assertEqual(first["vulnerability_id"], second["vulnerability_id"])
+        self.assertEqual(len(find_vulnerabilities(self.db, "CVE-2024-0010")), 2)
+
+    def test_package_overlap_is_not_auto_merged(self) -> None:
+        one = self.ingest("osv", {"id": "OSV-2024-4", "affected": [{"package": {"name": "demo"}, "ranges": [{"events": [{"introduced": "0"}]}]}]})
+        two = self.ingest("osv", {"id": "OSV-2024-5", "affected": [{"package": {"name": "demo"}, "ranges": [{"events": [{"introduced": "1"}]}]}]})
+        self.assertNotEqual(one["vulnerability_id"], two["vulnerability_id"])
+        with self.db.connect() as connection:
+            row = connection.execute("SELECT decision, rule_code FROM merge_decisions WHERE left_record_id=? OR right_record_id=?", (two["source_record_id"], two["source_record_id"])).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["decision"], "candidate")
+
+    def test_osv_relations_are_not_merge(self) -> None:
+        one = self.ingest("osv", {"id": "OSV-2024-6", "upstream": ["OSV-2024-7"], "related": ["OSV-2024-8"]})
+        self.assertEqual(len(self.db.revisions("osv", "OSV-2024-6")), 1)
+        with self.db.connect() as connection:
+            rows = connection.execute("SELECT relation_type FROM source_relations WHERE source_record_id=? ORDER BY relation_type", (one["source_record_id"],)).fetchall()
+        self.assertEqual([row["relation_type"] for row in rows], ["related", "upstream"])
+
+    def test_cvss_assessments_are_preserved_per_revision(self) -> None:
+        self.ingest("nvd", {"id": "CVE-2024-0011", "cvss": {"version": "3.1", "baseScore": 9.8}})
+        self.ingest("github", {"ghsa_id": "GHSA-abcd-efgh-mnop", "cve_id": "CVE-2024-0011", "cvss": {"version": "3.1", "score": 9.1}})
+        with self.db.connect() as connection:
+            rows = connection.execute("SELECT score FROM severity_assessments ORDER BY score").fetchall()
+        self.assertEqual([row["score"] for row in rows], [9.1, 9.8])
+
+    def test_cisa_change_creates_revision(self) -> None:
+        first = {"cveID": "CVE-2024-0012", "requiredAction": "patch", "dateReleased": "2024-01-01"}
+        second = {"cveID": "CVE-2024-0012", "requiredAction": "isolate", "dateReleased": "2024-01-01"}
+        self.ingest("cisa", first)
+        self.ingest("cisa", second)
+        self.assertEqual(len(self.db.revisions("cisa", "CVE-2024-0012")), 2)
+
+    def test_failed_sync_does_not_advance_cursor(self) -> None:
+        run_id = self.db.start_sync("osv", cursor_start="old", cursor_end="new")
+        self.db.finish_sync(run_id, False, error="network")
+        self.assertIsNone(self.db.cursor("osv"))
+
+    def test_quarantine_is_recorded(self) -> None:
+        record_id = self.db.quarantine("cnnvd", None, "missing official mapping", {"raw": True})
+        with self.db.connect() as connection:
+            row = connection.execute("SELECT reason FROM quarantined_records WHERE id=?", (record_id,)).fetchone()
+        self.assertEqual(row["reason"], "missing official mapping")
+
+    def test_resolved_view_contains_provenance(self) -> None:
+        result = self.ingest("osv", {"id": "OSV-2024-13", "aliases": ["CVE-2024-0013"], "summary": "traceable"})
+        view = build_resolved_view(self.db, result["vulnerability_id"])
+        source = view["sources"][0]
+        self.assertEqual(source["revision_number"], 1)
+        self.assertTrue(source["raw_artifact_id"])
+        self.assertIn("CVE-2024-0013", view["identifiers"])
+
+    def test_connector_parsers(self) -> None:
+        self.assertEqual(OsvConnector.parse_record({"id": "OSV-1"}).record_id, "OSV-1")
+        self.assertEqual(NvdConnector.parse_page({"vulnerabilities": [{"cve": {"id": "CVE-2024-1"}}]})[0].envelope.record_id, "CVE-2024-1")
+        self.assertEqual(GitHubAdvisoryConnector.parse_advisory({"ghsaId": "GHSA-abcd-efgh-ijkl"}).envelope.record_id, "GHSA-abcd-efgh-ijkl")
+        self.assertEqual(CisaKevConnector.parse_catalog({"vulnerabilities": [{"cveID": "CVE-2024-2"}]} )[0].envelope.record_id, "CVE-2024-2")
+        with self.assertRaises(CnnvdMappingRequired):
+            list(CnnvdConnector().records_from_xml(b"<root/>"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+

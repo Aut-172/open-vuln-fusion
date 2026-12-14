@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+from uuid import uuid4
+
+from .db import Database
+from .schema import extract_identifiers, normalize_identifier, utc_now
+
+
+def _record_vulnerability(connection: sqlite3.Connection, record_id: str) -> sqlite3.Row | None:
+    return connection.execute(
+        "SELECT rva.*, v.status FROM record_vulnerability_assertions rva JOIN vulnerabilities v ON v.id=rva.vulnerability_id WHERE rva.source_record_id=? ORDER BY rva.created_at LIMIT 1",
+        (record_id,),
+    ).fetchone()
+
+
+def _new_vulnerability(connection: sqlite3.Connection) -> str:
+    vulnerability_id = str(uuid4())
+    connection.execute("INSERT INTO vulnerabilities(id, created_at) VALUES (?, ?)", (vulnerability_id, utc_now()))
+    return vulnerability_id
+
+
+def link_record(db: Database, source_record_id: str, vulnerability_id: str, rule_code: str,
+                explanation: str, relation_type: str = "member") -> None:
+    with db.transaction() as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (str(uuid4()), source_record_id, vulnerability_id, relation_type, rule_code, explanation, utc_now()),
+        )
+
+
+def assign_vulnerability(db: Database, source_record_id: str) -> str:
+    """Assign a record to an existing hard-linked vulnerability or create one."""
+    db.initialize()
+    with db.transaction() as connection:
+        existing = _record_vulnerability(connection, source_record_id)
+        if existing:
+            return existing["vulnerability_id"]
+        identifiers = [row["identifier"] for row in connection.execute(
+            "SELECT DISTINCT ia.identifier FROM identifier_assertions ia JOIN source_record_revisions sr ON sr.id=ia.revision_id JOIN source_records s ON s.id=sr.source_record_id WHERE s.id=?",
+            (source_record_id,),
+        )]
+        candidate_ids = []
+        if identifiers:
+            placeholders = ",".join("?" for _ in identifiers)
+            candidate_ids = [row["vulnerability_id"] for row in connection.execute(
+                f"""SELECT DISTINCT rva.vulnerability_id FROM record_vulnerability_assertions rva
+                    JOIN identifier_assertions ia ON ia.revision_id IN (SELECT id FROM source_record_revisions WHERE source_record_id=rva.source_record_id)
+                    WHERE ia.identifier IN ({placeholders})""",
+                identifiers,
+            )]
+        vulnerability_id = candidate_ids[0] if candidate_ids else _new_vulnerability(connection)
+        rule_code = "EXACT_IDENTIFIER" if candidate_ids else "INITIAL_RECORD"
+        explanation = "shared explicit identifier with an existing source record" if candidate_ids else "first source record for this vulnerability"
+        connection.execute(
+            "INSERT INTO record_vulnerability_assertions(id, source_record_id, vulnerability_id, relation_type, rule_code, explanation, created_at) VALUES (?, ?, ?, 'member', ?, ?, ?)",
+            (str(uuid4()), source_record_id, vulnerability_id, rule_code, explanation, utc_now()),
+        )
+        _persist_osv_relations(connection, source_record_id)
+        return vulnerability_id
+
+
+def _persist_osv_relations(connection: sqlite3.Connection, source_record_id: str) -> None:
+    row = connection.execute(
+        "SELECT s.source, r.normalized_json FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id WHERE s.id=?",
+        (source_record_id,),
+    ).fetchone()
+    if not row or row["source"] != "osv":
+        return
+    payload = json.loads(row["normalized_json"])
+    for relation_type in ("upstream", "related"):
+        for related in payload.get(relation_type, []) or []:
+            if isinstance(related, dict):
+                related = related.get("id") or related.get("value")
+            if not related:
+                continue
+            connection.execute(
+                "INSERT OR IGNORE INTO source_relations(id, source_record_id, related_source, related_record_id, relation_type, raw_json) VALUES (?, ?, 'osv', ?, ?, ?)",
+                (str(uuid4()), source_record_id, str(related), relation_type, json.dumps({relation_type: related})),
+            )
+
+
+def generate_hard_decisions(db: Database, source_record_id: str) -> list[dict[str, Any]]:
+    db.initialize()
+    decisions: list[dict[str, Any]] = []
+    with db.transaction() as connection:
+        identifiers = [row["identifier"] for row in connection.execute(
+            "SELECT DISTINCT identifier FROM identifier_assertions WHERE revision_id IN (SELECT id FROM source_record_revisions WHERE source_record_id=?)",
+            (source_record_id,),
+        )]
+        if not identifiers:
+            return decisions
+        placeholders = ",".join("?" for _ in identifiers)
+        rows = connection.execute(
+            f"""SELECT DISTINCT s.id, s.source, s.record_key, ia.identifier FROM source_records s
+                JOIN source_record_revisions r ON r.source_record_id=s.id
+                JOIN identifier_assertions ia ON ia.revision_id=r.id
+                WHERE ia.identifier IN ({placeholders}) AND s.id<>?""",
+            [*identifiers, source_record_id],
+        )
+        for row in rows:
+            explanation = f"explicit identifier {row['identifier']} is asserted by both source records"
+            connection.execute(
+                "INSERT OR IGNORE INTO merge_decisions(id, left_record_id, right_record_id, decision, rule_code, explanation, confidence, created_at) VALUES (?, ?, ?, 'hard_match', 'EXACT_IDENTIFIER', ?, 1.0, ?)",
+                (str(uuid4()), source_record_id, row["id"], explanation, utc_now()),
+            )
+            decisions.append({"record_id": row["id"], "source": row["source"], "record_key": row["record_key"], "identifier": row["identifier"]})
+    return decisions
+
+
+def generate_soft_candidates(db: Database, source_record_id: str) -> list[dict[str, Any]]:
+    """Create review-only candidates; never links records automatically."""
+    db.initialize()
+    candidates: list[dict[str, Any]] = []
+    with db.transaction() as connection:
+        source = connection.execute(
+            "SELECT s.*, r.normalized_json FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id WHERE s.id=?",
+            (source_record_id,),
+        ).fetchone()
+        if not source:
+            return candidates
+        payload = json.loads(source["normalized_json"])
+        package_names = _package_names(payload)
+        if not package_names:
+            return candidates
+        rows = connection.execute(
+            "SELECT s.*, r.normalized_json FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id WHERE s.id<>?",
+            (source_record_id,),
+        )
+        for row in rows:
+            other_payload = json.loads(row["normalized_json"])
+            overlap = package_names.intersection(_package_names(other_payload))
+            if not overlap:
+                continue
+            explanation = f"package name overlap only: {', '.join(sorted(overlap))}; manual review required"
+            connection.execute(
+                "INSERT OR IGNORE INTO merge_decisions(id, left_record_id, right_record_id, decision, rule_code, explanation, confidence, created_at) VALUES (?, ?, ?, 'candidate', 'PACKAGE_NAME_OVERLAP', ?, 0.2, ?)",
+                (str(uuid4()), source_record_id, row["id"], explanation, utc_now()),
+            )
+            candidates.append({"record_id": row["id"], "source": row["source"], "record_key": row["record_key"], "rule_code": "PACKAGE_NAME_OVERLAP"})
+    return candidates
+
+
+def _package_names(payload: dict[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for item in payload.get("affected", []) or payload.get("vulnerabilities", []) or []:
+        if not isinstance(item, dict):
+            continue
+        package = item.get("package", item)
+        if isinstance(package, dict) and package.get("name"):
+            names.add(str(package["name"]).lower())
+    configurations = payload.get("configurations", [])
+    for configuration in configurations if isinstance(configurations, list) else []:
+        text = json.dumps(configuration, ensure_ascii=False).lower()
+        if text:
+            names.add(text)
+    return names
+
+
+def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
+    db.initialize()
+    with db.transaction() as connection:
+        records = list(connection.execute(
+            """SELECT s.id, s.source, s.record_key, r.id AS revision_id, r.revision_number, r.normalized_json,
+                      r.content_hash, r.raw_artifact_id, r.source_modified_at, r.withdrawn
+               FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id
+               JOIN record_vulnerability_assertions rva ON rva.source_record_id=s.id
+               WHERE rva.vulnerability_id=? ORDER BY s.source, s.record_key""",
+            (vulnerability_id,),
+        ))
+        sources: list[dict[str, Any]] = []
+        for record in records:
+            payload = json.loads(record["normalized_json"])
+            evidence = {
+                "source": record["source"],
+                "record_id": record["record_key"],
+                "revision_id": record["revision_id"],
+                "revision_number": record["revision_number"],
+                "content_hash": record["content_hash"],
+                "raw_artifact_id": record["raw_artifact_id"],
+                "source_modified_at": record["source_modified_at"],
+                "withdrawn": bool(record["withdrawn"]),
+                "payload": payload,
+            }
+            sources.append(evidence)
+        view = {
+            "vulnerability_id": vulnerability_id,
+            "computed_at": utc_now(),
+            "sources": sources,
+            "identifiers": sorted({identifier for item in sources for identifier in extract_identifiers(item["payload"], item["source"])}),
+        }
+        connection.execute(
+            "INSERT INTO resolved_views(vulnerability_id, computed_at, view_json) VALUES (?, ?, ?) ON CONFLICT(vulnerability_id) DO UPDATE SET computed_at=excluded.computed_at, view_json=excluded.view_json",
+            (vulnerability_id, view["computed_at"], json.dumps(view, ensure_ascii=False, sort_keys=True)),
+        )
+        return view
+
+
+def find_vulnerabilities(db: Database, identifier: str) -> list[dict[str, Any]]:
+    identifier = normalize_identifier(identifier)
+    with db.connect() as connection:
+        rows = connection.execute(
+            """SELECT DISTINCT v.id AS vulnerability_id, s.source, s.record_key, ia.identifier
+               FROM identifier_assertions ia JOIN source_record_revisions r ON r.id=ia.revision_id
+               JOIN source_records s ON s.id=r.source_record_id
+               JOIN record_vulnerability_assertions rva ON rva.source_record_id=s.id
+               JOIN vulnerabilities v ON v.id=rva.vulnerability_id
+               WHERE ia.identifier=? ORDER BY v.id, s.source""",
+            (identifier,),
+        )
+        return [dict(row) for row in rows]
+

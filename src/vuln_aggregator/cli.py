@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from .db import Database
+from .service import ingest_record, parse_file_records, show_identifier, sync_source, sync_records
+
+
+def _database(args: argparse.Namespace) -> Database:
+    db = Database(args.db, args.raw_dir)
+    db.initialize()
+    return db
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="vuln-aggregator", description="Traceable vulnerability data aggregation CLI")
+    parser.add_argument("--db", default="data/vulns.db", help="SQLite database path")
+    parser.add_argument("--raw-dir", default="raw", help="raw artifact directory")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("init", help="initialize database")
+
+    ingest = subparsers.add_parser("ingest-file", help="ingest a JSON/XML snapshot")
+    ingest.add_argument("--source", required=True, choices=["osv", "nvd", "github", "cisa", "cnnvd"])
+    ingest.add_argument("--file", required=True)
+
+    sync = subparsers.add_parser("sync", help="sync one official data source")
+    sync.add_argument("--source", required=True, choices=["osv", "nvd", "github", "cisa"])
+    sync.add_argument("--full", action="store_true", help="use a full snapshot where supported")
+
+    show = subparsers.add_parser("show", help="show resolved views by identifier")
+    show.add_argument("identifier")
+
+    candidates = subparsers.add_parser("candidates", help="show merge decisions for a record")
+    candidates.add_argument("source_record_id")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    db = _database(args)
+    if args.command == "init":
+        print(json.dumps({"database": str(Path(args.db).resolve()), "raw_dir": str(Path(args.raw_dir).resolve()), "status": "initialized"}, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "ingest-file":
+        records = parse_file_records(args.source, args.file)
+        results = [ingest_record(db, record) for record in records]
+        print(json.dumps({"count": len(results), "results": results}, ensure_ascii=False, indent=2, default=str))
+        return 0
+    if args.command == "sync":
+        print(json.dumps(sync_source(db, args.source, args.full), ensure_ascii=False, indent=2, default=str))
+        return 0
+    if args.command == "show":
+        print(json.dumps(show_identifier(db, args.identifier), ensure_ascii=False, indent=2, default=str))
+        return 0
+    if args.command == "candidates":
+        with db.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM merge_decisions WHERE left_record_id=? OR right_record_id=? ORDER BY created_at",
+                (args.source_record_id, args.source_record_id),
+            )
+            print(json.dumps([dict(row) for row in rows], ensure_ascii=False, indent=2))
+        return 0
+    parser.error("unknown command")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
