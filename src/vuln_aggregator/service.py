@@ -63,8 +63,8 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
             return {"run_id": run_id, "status": "failed", **stats}
         db.finish_sync(run_id, True, stats, cursor_value=cursor_value)
         return {"run_id": run_id, "status": "succeeded", **stats}
-    except Exception as exc:
-        db.finish_sync(run_id, False, stats, error=str(exc))
+    except BaseException as exc:
+        db.finish_sync(run_id, False, stats, error=str(exc) or type(exc).__name__)
         raise
 
 

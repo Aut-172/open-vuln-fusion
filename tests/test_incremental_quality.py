@@ -18,10 +18,28 @@ from vuln_aggregator.connectors.cisa import CisaKevConnector
 from vuln_aggregator.connectors.base import FetchedRecord, HttpClient
 from vuln_aggregator.db import Database
 from vuln_aggregator.schema import envelope_from_payload
-from vuln_aggregator.service import _cisa_reconciled_records, ingest_record
+from vuln_aggregator.service import _cisa_reconciled_records, ingest_record, sync_records
 
 
 class IncrementalQualityTests(unittest.TestCase):
+    def test_interrupted_sync_records_failure_without_advancing_cursor(self) -> None:
+        def interrupted_records():
+            yield FetchedRecord(envelope_from_payload("osv", {"id": "OSV-2026-2"}), b'{"id":"OSV-2026-2"}')
+            raise KeyboardInterrupt()
+
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            connector = OsvConnector()
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    sync_records(db, connector, interrupted_records(), cursor_value="2026-12-14T12:00:00Z")
+            finally:
+                connector.http.close()
+            with db.connect() as connection:
+                row = connection.execute("SELECT status, fetched_count, error FROM sync_runs").fetchone()
+            self.assertEqual((row["status"], row["fetched_count"], row["error"]), ("failed", 1, "KeyboardInterrupt"))
+            self.assertIsNone(db.cursor("osv"))
+
     def test_download_resumes_after_partial_response(self) -> None:
         content = b"PK" + b"archive-content" * 10
         attempts = []
