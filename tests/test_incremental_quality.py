@@ -16,12 +16,30 @@ from vuln_aggregator.connectors.osv import OsvConnector
 from vuln_aggregator.connectors.nvd import NvdConnector
 from vuln_aggregator.connectors.cisa import CisaKevConnector
 from vuln_aggregator.connectors.base import FetchedRecord, HttpClient
+from vuln_aggregator.cli import main
 from vuln_aggregator.db import Database
 from vuln_aggregator.schema import envelope_from_payload
 from vuln_aggregator.service import _cisa_reconciled_records, ingest_record, sync_records
 
 
 class IncrementalQualityTests(unittest.TestCase):
+    def test_osv_full_sync_from_local_official_zip(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "all.zip"
+            with ZipFile(archive, "w") as output:
+                output.writestr("OSV-2026-3.json", json.dumps({"id": "OSV-2026-3"}))
+                output.writestr("OSV-2026-4.json", json.dumps({"id": "OSV-2026-4"}))
+            database_path = root / "db.sqlite"
+            raw_root = root / "raw"
+            with patch("builtins.print") as printed:
+                self.assertEqual(main(["--db", str(database_path), "--raw-dir", str(raw_root),
+                                       "sync", "--source", "osv", "--archive", str(archive)]), 0)
+            self.assertEqual(json.loads(printed.call_args[0][0])["created"], 2)
+            db = Database(database_path, raw_root)
+            self.assertIsNotNone(db.cursor("osv"))
+            self.assertEqual(len(db.revisions("osv", "OSV-2026-3")), 1)
+
     def test_interrupted_sync_records_failure_without_advancing_cursor(self) -> None:
         def interrupted_records():
             yield FetchedRecord(envelope_from_payload("osv", {"id": "OSV-2026-2"}), b'{"id":"OSV-2026-2"}')

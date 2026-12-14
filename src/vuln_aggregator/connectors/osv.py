@@ -4,6 +4,7 @@ from io import BytesIO
 import csv
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 from tempfile import TemporaryFile
 from typing import BinaryIO, Iterator
 from zipfile import ZipFile
@@ -47,6 +48,10 @@ class OsvConnector(Connector):
     def all_records(self) -> Iterator[FetchedRecord]:
         with TemporaryFile() as archive:
             self.http.download_file(self.all_zip_url, archive)
+            yield from self.records_from_zip(archive)
+
+    def records_from_path(self, path: str | Path) -> Iterator[FetchedRecord]:
+        with Path(path).open("rb") as archive:
             yield from self.records_from_zip(archive)
 
     @staticmethod

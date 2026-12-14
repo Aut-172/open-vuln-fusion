@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync = subparsers.add_parser("sync", help="sync one official data source")
     sync.add_argument("--source", required=True, choices=["osv", "nvd", "github", "cisa", "cnnvd"])
     sync.add_argument("--full", action="store_true", help="use a full snapshot where supported")
+    sync.add_argument("--archive", help="use a local official OSV all.zip snapshot")
 
     show = subparsers.add_parser("show", help="show resolved views by identifier")
     show.add_argument("identifier")
@@ -69,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"count": len(results), "results": results}, ensure_ascii=False, indent=2, default=str))
         return 0
     if args.command == "sync":
-        print(json.dumps(sync_source(db, args.source, args.full), ensure_ascii=False, indent=2, default=str))
+        print(json.dumps(sync_source(db, args.source, args.full, args.archive), ensure_ascii=False, indent=2, default=str))
         return 0
     if args.command == "show":
         print(json.dumps(show_identifier(db, args.identifier), ensure_ascii=False, indent=2, default=str))

@@ -116,15 +116,19 @@ def _cisa_reconciled_records(db: Database, records: Iterable[FetchedRecord]) -> 
         yield FetchedRecord(envelope_from_payload("cisa", payload, parser_version="cisa-kev-removal"), raw)
 
 
-def sync_source(db: Database, source: str, full: bool = False) -> dict[str, Any]:
+def sync_source(db: Database, source: str, full: bool = False, archive_path: str | Path | None = None) -> dict[str, Any]:
     db.initialize()
     source = source.lower()
+    if archive_path is not None and source != "osv":
+        raise ValueError("--archive is supported only for OSV")
     cursor_end = utc_now()
     if source == "osv":
         connector = OsvConnector()
         previous = db.cursor(source)
         since = _cursor_since(previous) - timedelta(minutes=10) if previous and not full else None
-        records = connector.all_records() if full or not previous else connector.modified_records(since)
+        records = connector.records_from_path(archive_path) if archive_path is not None else (
+            connector.all_records() if full or not previous else connector.modified_records(since)
+        )
     elif source == "nvd":
         connector = NvdConnector()
         now = datetime.now(timezone.utc)
