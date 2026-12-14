@@ -60,11 +60,15 @@ class HttpClient:
         for attempt in range(self.settings.max_retries + 1):
             try:
                 response = self.client.request(method, url, **kwargs)
-                if response.status_code == 429 or response.status_code >= 500:
+                exhausted = response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0"
+                if response.status_code == 429 or response.status_code >= 500 or exhausted:
                     if attempt >= self.settings.max_retries:
                         response.raise_for_status()
-                    retry_after = response.headers.get("Retry-After")
-                    delay = float(retry_after) if retry_after and retry_after.isdigit() else min(30.0, 2**attempt + random.random())
+                    if exhausted and response.headers.get("X-RateLimit-Reset"):
+                        delay = max(1.0, float(response.headers["X-RateLimit-Reset"]) - time.time() + 1.0)
+                    else:
+                        retry_after = response.headers.get("Retry-After")
+                        delay = float(retry_after) if retry_after and retry_after.isdigit() else min(30.0, 2**attempt + random.random())
                     time.sleep(delay)
                     continue
                 response.raise_for_status()

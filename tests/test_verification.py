@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import json
+import httpx
 import unittest
 
 from vuln_aggregator.api import create_handler
@@ -148,6 +149,24 @@ class VerificationTests(unittest.TestCase):
                 self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
                 self.assertEqual(list(connection.execute("PRAGMA foreign_key_check")), [])
                 self.assertEqual(connection.execute("SELECT count(*) FROM text_assertions").fetchone()[0], 3)
+
+    def test_public_rate_limit_waits_until_reset(self) -> None:
+        attempts = []
+        def handler(request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                return httpx.Response(403, headers={"X-RateLimit-Remaining": "0",
+                                                     "X-RateLimit-Reset": str(__import__("time").time() + 2)})
+            return httpx.Response(200, json={"ok": True})
+        client = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+        try:
+            with patch("vuln_aggregator.connectors.base.time.sleep") as sleep:
+                response = client.get_json("https://api.github.com/advisories")
+            self.assertTrue(response["ok"])
+            self.assertEqual(len(attempts), 2)
+            self.assertGreaterEqual(sleep.call_args[0][0], 1)
+        finally:
+            client.close()
 
     def test_github_cursor_pagination_not_page_number(self) -> None:
         connector = GitHubAdvisoryConnector()
