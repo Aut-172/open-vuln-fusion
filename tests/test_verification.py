@@ -23,6 +23,24 @@ from vuln_aggregator.scheduler import ScheduleState, run_weekly_check
 
 
 class VerificationTests(unittest.TestCase):
+    def test_cli_status_reports_counts_and_latest_run(self) -> None:
+        with TemporaryDirectory() as directory:
+            database_path = Path(directory) / "db.sqlite"
+            raw_root = Path(directory) / "raw"
+            db = Database(database_path, raw_root)
+            payload = {"id": "OSV-2026-status"}
+            ingest_record(db, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
+            db.quarantine("osv", "invalid", "invalid source record", payload)
+            run_id = db.start_sync("osv")
+            db.finish_sync(run_id, True, {"fetched": 1}, cursor_value="2026-12-14T12:00:00Z")
+            with patch("builtins.print") as printed:
+                self.assertEqual(main(["--db", str(database_path), "--raw-dir", str(raw_root), "status"]), 0)
+            sources = json.loads(printed.call_args[0][0])["sources"]
+            osv = next(source for source in sources if source["source"] == "osv")
+            self.assertEqual((osv["records"], osv["quarantined"], osv["cursor"]),
+                             (1, 1, "2026-12-14T12:00:00Z"))
+            self.assertEqual(osv["latest_run"]["status"], "succeeded")
+
     def test_quarantined_record_never_advances_cursor(self) -> None:
         class Source(Connector):
             source = "osv"

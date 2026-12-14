@@ -10,6 +10,7 @@
 
 ```powershell
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw init
+python -m vuln_aggregator --db data/vulns.db --raw-dir raw status
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source cnnvd --file tests/cnnvd_fixture.xml
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw show CVE-2025-43346
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw export CVE-2025-43346 --out reports/CVE-2025-43346.json

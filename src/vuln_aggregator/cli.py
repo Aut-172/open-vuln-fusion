@@ -22,6 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("init", help="initialize database")
+    subparsers.add_parser("status", help="show record counts, quarantines, cursors, and latest sync runs")
 
     ingest = subparsers.add_parser("ingest-file", help="ingest a JSON/XML snapshot")
     ingest.add_argument("--source", required=True, choices=["osv", "nvd", "github", "cisa", "cnnvd"])
@@ -57,6 +58,25 @@ def main(argv: list[str] | None = None) -> int:
     db = _database(args)
     if args.command == "init":
         print(json.dumps({"database": str(Path(args.db).resolve()), "raw_dir": str(Path(args.raw_dir).resolve()), "status": "initialized"}, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "status":
+        with db.connect() as connection:
+            sources = []
+            for row in connection.execute("SELECT name FROM data_sources ORDER BY name"):
+                source = row["name"]
+                latest = connection.execute(
+                    "SELECT id, status, started_at, finished_at, fetched_count, quarantined_count, error "
+                    "FROM sync_runs WHERE source=? ORDER BY started_at DESC, id DESC LIMIT 1", (source,),
+                ).fetchone()
+                cursor = connection.execute("SELECT cursor_value FROM sync_cursors WHERE source=?", (source,)).fetchone()
+                sources.append({
+                    "source": source,
+                    "records": connection.execute("SELECT COUNT(*) FROM source_records WHERE source=?", (source,)).fetchone()[0],
+                    "quarantined": connection.execute("SELECT COUNT(*) FROM quarantined_records WHERE source=?", (source,)).fetchone()[0],
+                    "cursor": cursor[0] if cursor else None,
+                    "latest_run": dict(latest) if latest else None,
+                })
+        print(json.dumps({"sources": sources}, ensure_ascii=False, indent=2))
         return 0
     if args.command == "ingest-file":
         try:
