@@ -132,6 +132,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(OsvConnector.parse_record({"id": "OSV-1"}).record_id, "OSV-1")
         self.assertEqual(NvdConnector.parse_page({"vulnerabilities": [{"cve": {"id": "CVE-2024-1"}}]})[0].envelope.record_id, "CVE-2024-1")
         self.assertEqual(GitHubAdvisoryConnector.parse_advisory({"ghsaId": "GHSA-abcd-efgh-ijkl"}).envelope.record_id, "GHSA-abcd-efgh-ijkl")
+        normalized = GitHubAdvisoryConnector.normalize_advisory({"ghsaId": "GHSA-abcd-efgh-ijkl", "cvssSeverities": {"cvssV3": {"score": 8.8}}})
+        self.assertEqual(normalized["cvss"][0]["score"], 8.8)
         self.assertEqual(CisaKevConnector.parse_catalog({"vulnerabilities": [{"cveID": "CVE-2024-2"}]} )[0].envelope.record_id, "CVE-2024-2")
         with self.assertRaises(CnnvdMappingRequired):
             list(CnnvdConnector().records_from_xml(b"<root/>"))

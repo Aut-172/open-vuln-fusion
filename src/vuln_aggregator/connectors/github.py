@@ -13,7 +13,7 @@ class GitHubAdvisoryConnector(Connector):
     graphql_url = "https://api.github.com/graphql"
     query = """
     query($cursor: String) {
-      securityAdvisories(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: ASC}) {
+      securityAdvisories(first: 100, after: $cursor, classifications: [GENERAL], orderBy: {field: UPDATED_AT, direction: ASC}) {
         nodes {
           ghsaId
           cveId
@@ -26,7 +26,7 @@ class GitHubAdvisoryConnector(Connector):
           identifiers { value }
           references { url }
           vulnerabilities(first: 100) { nodes { package { ecosystem name } vulnerableVersionRange firstPatchedVersion { identifier } } }
-          cvss { score vectorString }
+          cvssSeverities { cvssV3 { score vectorString } cvssV4 { score vectorString } }
           cwes(first: 20) { nodes { cweId name description } }
         }
         pageInfo { hasNextPage endCursor }
@@ -41,6 +41,8 @@ class GitHubAdvisoryConnector(Connector):
     @staticmethod
     def normalize_advisory(payload: dict[str, Any]) -> dict[str, Any]:
         if "ghsaId" in payload:
+            cvss_severities = payload.get("cvssSeverities") or {}
+            cvss_values = [value for value in (cvss_severities.get("cvssV3"), cvss_severities.get("cvssV4")) if value]
             return {
                 "ghsa_id": payload.get("ghsaId"),
                 "cve_id": payload.get("cveId"),
@@ -53,7 +55,7 @@ class GitHubAdvisoryConnector(Connector):
                 "identifiers": payload.get("identifiers", []),
                 "references": payload.get("references", []),
                 "vulnerabilities": payload.get("vulnerabilities", {}).get("nodes", []),
-                "cvss": payload.get("cvss"),
+                "cvss": cvss_values or ([payload["cvss"]] if payload.get("cvss") else []),
                 "cwe": payload.get("cwes", {}).get("nodes", []),
             }
         return payload
