@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
 from .db import Database
@@ -55,12 +57,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    db = _database(args)
-    if args.command == "init":
-        print(json.dumps({"database": str(Path(args.db).resolve()), "raw_dir": str(Path(args.raw_dir).resolve()), "status": "initialized"}, ensure_ascii=False, indent=2))
-        return 0
     if args.command == "status":
-        with db.connect() as connection:
+        with closing(sqlite3.connect(Path(args.db).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
             sources = []
             for row in connection.execute("SELECT name FROM data_sources ORDER BY name"):
                 source = row["name"]
@@ -77,6 +77,10 @@ def main(argv: list[str] | None = None) -> int:
                     "latest_run": dict(latest) if latest else None,
                 })
         print(json.dumps({"sources": sources}, ensure_ascii=False, indent=2))
+        return 0
+    db = _database(args)
+    if args.command == "init":
+        print(json.dumps({"database": str(Path(args.db).resolve()), "raw_dir": str(Path(args.raw_dir).resolve()), "status": "initialized"}, ensure_ascii=False, indent=2))
         return 0
     if args.command == "ingest-file":
         try:

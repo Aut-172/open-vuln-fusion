@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import json
+import sqlite3
 import httpx
 import unittest
 
@@ -40,6 +41,16 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual((osv["records"], osv["quarantined"], osv["cursor"]),
                              (1, 1, "2026-12-14T12:00:00Z"))
             self.assertEqual(osv["latest_run"]["status"], "succeeded")
+            with patch.object(Database, "initialize", side_effect=AssertionError("status must not initialize")):
+                with patch("builtins.print"):
+                    self.assertEqual(main(["--db", str(database_path), "status"]), 0)
+            with db.connect() as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                with patch("builtins.print"):
+                    self.assertEqual(main(["--db", str(database_path), "status"]), 0)
+            with self.assertRaises(sqlite3.OperationalError):
+                main(["--db", str(Path(directory) / "missing.db"), "status"])
+            self.assertFalse((Path(directory) / "missing.db").exists())
 
     def test_quarantined_record_never_advances_cursor(self) -> None:
         class Source(Connector):
