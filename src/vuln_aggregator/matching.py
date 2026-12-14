@@ -164,8 +164,10 @@ def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
     with db.transaction() as connection:
         records = list(connection.execute(
             """SELECT s.id, s.source, s.record_key, r.id AS revision_id, r.revision_number, r.normalized_json,
-                      r.content_hash, r.raw_artifact_id, r.source_modified_at, r.withdrawn
+                      r.content_hash, r.raw_artifact_id, a.path AS raw_path, a.sha256 AS raw_sha256,
+                      r.source_modified_at, r.withdrawn
                FROM source_records s JOIN source_record_revisions r ON r.id=s.current_revision_id
+               JOIN raw_artifacts a ON a.id=r.raw_artifact_id
                JOIN record_vulnerability_assertions rva ON rva.source_record_id=s.id
                WHERE rva.vulnerability_id=? ORDER BY s.source, s.record_key""",
             (vulnerability_id,),
@@ -180,6 +182,8 @@ def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
                 "revision_number": record["revision_number"],
                 "content_hash": record["content_hash"],
                 "raw_artifact_id": record["raw_artifact_id"],
+                "raw_path": record["raw_path"],
+                "raw_sha256": record["raw_sha256"],
                 "source_modified_at": record["source_modified_at"],
                 "withdrawn": bool(record["withdrawn"]),
                 "payload": payload,

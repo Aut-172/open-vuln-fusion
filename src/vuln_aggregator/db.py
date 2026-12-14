@@ -119,6 +119,13 @@ CREATE TABLE IF NOT EXISTS affected_assertions (
     fixed_version TEXT,
     raw_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS version_events (
+    id TEXT PRIMARY KEY,
+    affected_assertion_id TEXT NOT NULL REFERENCES affected_assertions(id),
+    event_type TEXT NOT NULL,
+    version TEXT,
+    raw_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS weakness_assertions (
     id TEXT PRIMARY KEY,
     revision_id TEXT NOT NULL REFERENCES source_record_revisions(id),
@@ -193,6 +200,7 @@ CREATE INDEX IF NOT EXISTS idx_revision_hash ON source_record_revisions(content_
 CREATE INDEX IF NOT EXISTS idx_revision_record ON source_record_revisions(source_record_id, revision_number);
 CREATE INDEX IF NOT EXISTS idx_reference_url ON reference_assertions(url);
 CREATE INDEX IF NOT EXISTS idx_affected_package ON affected_assertions(package_ecosystem, package_name);
+CREATE INDEX IF NOT EXISTS idx_version_event_type ON version_events(event_type, version);
 CREATE INDEX IF NOT EXISTS idx_merge_decision_pair ON merge_decisions(left_record_id, right_record_id);
 """
 
@@ -303,7 +311,7 @@ class Database:
                content_type: str = "application/json", sync_run_id: str | None = None) -> dict[str, Any]:
         self.initialize()
         raw_bytes = raw_bytes if raw_bytes is not None else canonical_json(envelope.payload)
-        artifact_id, raw_digest, _ = self.save_raw(envelope.source, raw_bytes, content_type, envelope.source_modified_at, sync_run_id)
+        artifact_id, _raw_digest, _ = self.save_raw(envelope.source, raw_bytes, content_type, envelope.source_modified_at, sync_run_id)
         content_hash = sha256_bytes(canonical_json(envelope.payload))
         now = utc_now()
         with self.transaction() as connection:
@@ -358,6 +366,32 @@ class Database:
             )
         return identifier
 
+    def record_by_key(self, source: str, record_key: str) -> sqlite3.Row | None:
+        with self.connect() as connection:
+            return connection.execute("SELECT * FROM source_records WHERE source=? AND record_key=?", (source, record_key)).fetchone()
+
+    def revisions(self, source: str, record_key: str) -> list[sqlite3.Row]:
+        with self.connect() as connection:
+            return list(connection.execute(
+                "SELECT r.* FROM source_record_revisions r JOIN source_records s ON s.id=r.source_record_id WHERE s.source=? AND s.record_key=? ORDER BY r.revision_number",
+                (source, record_key),
+            ))
+
+    def current_revision(self, source_record_id: str) -> sqlite3.Row:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT r.* FROM source_record_revisions r JOIN source_records s ON s.current_revision_id=r.id WHERE s.id=?",
+                (source_record_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(source_record_id)
+            return row
+
+    def cursor(self, source: str) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute("SELECT cursor_value FROM sync_cursors WHERE source=?", (source,)).fetchone()
+            return row["cursor_value"] if row else None
+
     @staticmethod
     def _populate_assertions(connection: sqlite3.Connection, revision_id: str, envelope: SourceRecordEnvelope) -> None:
         payload = envelope.payload
@@ -392,6 +426,17 @@ class Database:
                 (str(uuid4()), revision_id, severity.get("type", severity.get("version")), severity.get("score", severity.get("baseScore")),
                  severity.get("vector", severity.get("vectorString")), severity.get("severity"), "severity", json.dumps(severity, ensure_ascii=False)),
             )
+        for affected in _extract_affected(payload, envelope.source):
+            affected_id = str(uuid4())
+            connection.execute(
+                "INSERT INTO affected_assertions(id, revision_id, package_ecosystem, package_name, purl, range_text, fixed_version, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (affected_id, revision_id, affected.get("ecosystem"), affected.get("name"), affected.get("purl"), affected.get("range"), affected.get("fixed_version"), json.dumps(affected.get("raw", affected), ensure_ascii=False)),
+            )
+            for event in affected.get("events", []):
+                connection.execute(
+                    "INSERT INTO version_events(id, affected_assertion_id, event_type, version, raw_json) VALUES (?, ?, ?, ?, ?)",
+                    (str(uuid4()), affected_id, event.get("type", "unknown"), event.get("version"), json.dumps(event, ensure_ascii=False)),
+                )
         for reference in payload.get("references", []) or []:
             reference = reference if isinstance(reference, dict) else {"url": str(reference)}
             if reference.get("url"):
@@ -417,29 +462,38 @@ class Database:
                         (str(uuid4()), revision_id, field, str(payload[field]), json.dumps({field: payload[field]}, ensure_ascii=False)),
                     )
 
-    def record_by_key(self, source: str, record_key: str) -> sqlite3.Row | None:
-        with self.connect() as connection:
-            return connection.execute("SELECT * FROM source_records WHERE source=? AND record_key=?", (source, record_key)).fetchone()
 
-    def revisions(self, source: str, record_key: str) -> list[sqlite3.Row]:
-        with self.connect() as connection:
-            return list(connection.execute(
-                "SELECT r.* FROM source_record_revisions r JOIN source_records s ON s.id=r.source_record_id WHERE s.source=? AND s.record_key=? ORDER BY r.revision_number",
-                (source, record_key),
-            ))
-
-    def current_revision(self, source_record_id: str) -> sqlite3.Row:
-        with self.connect() as connection:
-            row = connection.execute(
-                "SELECT r.* FROM source_record_revisions r JOIN source_records s ON s.current_revision_id=r.id WHERE s.id=?",
-                (source_record_id,),
-            ).fetchone()
-            if row is None:
-                raise KeyError(source_record_id)
-            return row
-
-    def cursor(self, source: str) -> str | None:
-        with self.connect() as connection:
-            row = connection.execute("SELECT cursor_value FROM sync_cursors WHERE source=?", (source,)).fetchone()
-            return row["cursor_value"] if row else None
-
+def _extract_affected(payload: dict[str, Any], source: str) -> list[dict[str, Any]]:
+    affected: list[dict[str, Any]] = []
+    if source == "osv":
+        for item in payload.get("affected", []) or []:
+            package = item.get("package", {}) if isinstance(item, dict) else {}
+            ranges = item.get("ranges", []) if isinstance(item, dict) else []
+            for range_item in ranges or [{}]:
+                raw_events = range_item.get("events", []) if isinstance(range_item, dict) else []
+                events = [{"type": event_type, "version": event.get(event_type)} for event in raw_events for event_type in ("introduced", "fixed", "last_affected", "limit") if event.get(event_type)]
+                fixed = next((event.get("version") for event in events if event.get("type") == "fixed"), None)
+                affected.append({"ecosystem": package.get("ecosystem"), "name": package.get("name"), "purl": package.get("purl"),
+                                 "range": range_item.get("type"), "fixed_version": fixed, "events": events, "raw": item})
+    elif source == "github":
+        for item in payload.get("vulnerabilities", []) or []:
+            package = item.get("package", {}) if isinstance(item, dict) else {}
+            fixed = item.get("first_patched_version", item.get("firstPatchedVersion"))
+            if isinstance(fixed, dict):
+                fixed = fixed.get("identifier")
+            affected.append({"ecosystem": package.get("ecosystem"), "name": package.get("name"),
+                             "range": item.get("vulnerable_version_range", item.get("vulnerableVersionRange")),
+                             "fixed_version": fixed, "events": [], "raw": item})
+    elif source == "nvd":
+        configurations = payload.get("configurations", []) if isinstance(payload, dict) else []
+        for configuration in configurations or []:
+            for node in configuration.get("nodes", []) if isinstance(configuration, dict) else []:
+                for match in node.get("cpeMatch", []) if isinstance(node, dict) else []:
+                    affected.append({"ecosystem": "cpe", "name": match.get("criteria"),
+                                     "range": json.dumps({key: match.get(key) for key in ("versionStartIncluding", "versionStartExcluding", "versionEndIncluding", "versionEndExcluding") if match.get(key)}, ensure_ascii=False),
+                                     "fixed_version": None, "events": [], "raw": match})
+    elif source == "cisa":
+        if payload.get("product") or payload.get("vendorProject"):
+            affected.append({"ecosystem": "cisa", "name": f"{payload.get('vendorProject', '')}/{payload.get('product', '')}".strip("/"),
+                             "range": None, "fixed_version": None, "events": [], "raw": payload})
+    return affected

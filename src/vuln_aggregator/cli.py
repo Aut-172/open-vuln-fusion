@@ -34,6 +34,14 @@ def build_parser() -> argparse.ArgumentParser:
     show = subparsers.add_parser("show", help="show resolved views by identifier")
     show.add_argument("identifier")
 
+    export = subparsers.add_parser("export", help="export a resolved view as JSON")
+    export.add_argument("identifier")
+    export.add_argument("--out", required=True)
+
+    serve = subparsers.add_parser("serve", help="serve the read-only JSON API")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", default=8000, type=int)
+
     candidates = subparsers.add_parser("candidates", help="show merge decisions for a record")
     candidates.add_argument("source_record_id")
     return parser
@@ -56,6 +64,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "show":
         print(json.dumps(show_identifier(db, args.identifier), ensure_ascii=False, indent=2, default=str))
+        return 0
+    if args.command == "export":
+        output = show_identifier(db, args.identifier)
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(output, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        print(json.dumps({"out": str(Path(args.out).resolve()), "count": len(output)}, ensure_ascii=False))
+        return 0
+    if args.command == "serve":
+        from .api import serve
+        serve(db, args.host, args.port)
         return 0
     if args.command == "candidates":
         with db.connect() as connection:

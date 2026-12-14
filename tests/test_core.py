@@ -108,6 +108,14 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(source["raw_artifact_id"])
         self.assertIn("CVE-2024-0013", view["identifiers"])
 
+    def test_affected_ranges_and_version_events_are_preserved(self) -> None:
+        self.ingest("osv", {"id": "OSV-2024-14", "affected": [{"package": {"ecosystem": "PyPI", "name": "demo"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]})
+        with self.db.connect() as connection:
+            affected = connection.execute("SELECT package_ecosystem, package_name, fixed_version FROM affected_assertions").fetchone()
+            event = connection.execute("SELECT event_type, version FROM version_events WHERE event_type='introduced'").fetchone()
+        self.assertEqual((affected["package_ecosystem"], affected["package_name"], affected["fixed_version"]), ("PyPI", "demo", "2.0"))
+        self.assertEqual((event["event_type"], event["version"]), ("introduced", "0"))
+
     def test_connector_parsers(self) -> None:
         self.assertEqual(OsvConnector.parse_record({"id": "OSV-1"}).record_id, "OSV-1")
         self.assertEqual(NvdConnector.parse_page({"vulnerabilities": [{"cve": {"id": "CVE-2024-1"}}]})[0].envelope.record_id, "CVE-2024-1")
