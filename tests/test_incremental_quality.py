@@ -22,6 +22,35 @@ from vuln_aggregator.service import _cisa_reconciled_records, ingest_record
 
 
 class IncrementalQualityTests(unittest.TestCase):
+    def test_download_resumes_after_partial_response(self) -> None:
+        content = b"PK" + b"archive-content" * 10
+        attempts = []
+
+        class InterruptedStream(httpx.SyncByteStream):
+            def __iter__(self):
+                yield content[:10]
+                raise httpx.ReadError("interrupted")
+
+        def handler(request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                return httpx.Response(200, headers={"Content-Length": str(len(content)), "ETag": '"snapshot"'},
+                                      stream=InterruptedStream())
+            self.assertEqual(request.headers["Range"], "bytes=10-")
+            self.assertEqual(request.headers["If-Range"], '"snapshot"')
+            return httpx.Response(206, headers={"Content-Range": f"bytes 10-{len(content) - 1}/{len(content)}"},
+                                  content=content[10:])
+
+        client = HttpClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+        try:
+            destination = BytesIO()
+            with patch("vuln_aggregator.connectors.base.time.sleep"):
+                client.download_file("https://example.org/all.zip", destination)
+        finally:
+            client.close()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(destination.read(), content)
+
     def test_osv_full_download_streams_zip_and_retries(self) -> None:
         archive = BytesIO()
         with ZipFile(archive, "w") as output:

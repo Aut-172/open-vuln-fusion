@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import random
+import re
 import time
 from typing import Any, BinaryIO, Iterator
 
@@ -34,31 +35,58 @@ class HttpClient:
         return self._request("GET", url, headers=headers, params=params).content
 
     def download_file(self, url: str, destination: BinaryIO) -> None:
-        for attempt in range(self.settings.max_retries + 1):
-            destination.seek(0)
-            destination.truncate()
+        destination.seek(0)
+        destination.truncate()
+        failures = 0
+        expected_size: int | None = None
+        etag: str | None = None
+        while True:
+            offset = destination.tell()
+            headers = {"Range": f"bytes={offset}-"} if offset else {}
+            if offset and etag:
+                headers["If-Range"] = etag
             try:
-                with self.client.stream("GET", url, timeout=self.settings.request_timeout) as response:
+                with self.client.stream("GET", url, headers=headers, timeout=self.settings.request_timeout) as response:
                     exhausted = response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0"
                     if response.status_code == 429 or response.status_code >= 500 or exhausted:
-                        if attempt >= self.settings.max_retries:
+                        if failures >= self.settings.max_retries:
                             response.raise_for_status()
                         if exhausted and response.headers.get("X-RateLimit-Reset"):
                             delay = max(1.0, float(response.headers["X-RateLimit-Reset"]) - time.time() + 1.0)
                         else:
                             retry_after = response.headers.get("Retry-After")
-                            delay = float(retry_after) if retry_after and retry_after.isdigit() else min(30.0, 2**attempt + random.random())
+                            delay = float(retry_after) if retry_after and retry_after.isdigit() else min(30.0, 2**failures + random.random())
+                        failures += 1
                         time.sleep(delay)
                         continue
                     response.raise_for_status()
+                    if offset and response.status_code == 206:
+                        content_range = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                        if not content_range or int(content_range[1]) != offset:
+                            raise ConnectorError("unexpected download resume range")
+                        if expected_size is not None and int(content_range[3]) != expected_size:
+                            raise ConnectorError("download changed during resume")
+                        expected_size = int(content_range[3])
+                    elif offset and response.status_code == 200:
+                        destination.seek(0)
+                        destination.truncate()
+                        expected_size = None
+                    elif response.status_code != 200:
+                        raise ConnectorError("unexpected download response")
+                    etag = response.headers.get("ETag", etag)
+                    if response.status_code == 200 and response.headers.get("Content-Length"):
+                        expected_size = int(response.headers["Content-Length"])
                     for chunk in response.iter_bytes():
                         destination.write(chunk)
+                if expected_size is not None and destination.tell() != expected_size:
+                    raise ConnectorError("incomplete download")
                 destination.seek(0)
                 return
             except (httpx.HTTPError, OSError) as exc:
-                if attempt >= self.settings.max_retries:
+                failures = 0 if destination.tell() > offset else failures + 1
+                if failures > self.settings.max_retries:
                     raise ConnectorError(f"request failed: GET {url}") from exc
-                time.sleep(min(30.0, 2**attempt + random.random()))
+                time.sleep(min(30.0, 2**failures + random.random()))
 
     def get_json(self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None) -> Any:
         response = self._request("GET", url, headers=headers, params=params)
