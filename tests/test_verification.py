@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import json
 import sqlite3
+import subprocess
+import sys
 import httpx
 import unittest
 
@@ -24,6 +26,18 @@ from vuln_aggregator.scheduler import ScheduleState, run_weekly_check
 
 
 class VerificationTests(unittest.TestCase):
+    def test_offline_demo_is_repeatable(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "examples" / "demo.py"
+        with TemporaryDirectory() as directory:
+            command = [sys.executable, str(script), "--db", str(Path(directory) / "demo.db"),
+                       "--raw-dir", str(Path(directory) / "raw")]
+            for _ in range(2):
+                result = subprocess.run(command, check=True, capture_output=True, text=True)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["sources"], ["cisa", "github", "nvd", "osv"])
+                self.assertEqual(report["osv_revisions"], 2)
+                self.assertEqual(report["soft_candidates"], 1)
+
     def test_cli_status_reports_counts_and_latest_run(self) -> None:
         with TemporaryDirectory() as directory:
             database_path = Path(directory) / "db.sqlite"

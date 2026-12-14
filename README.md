@@ -2,6 +2,8 @@
 
 课程项目：将 OSV、NVD、GitHub Advisory、CISA KEV 和 CNNVD 的来源记录与统一漏洞实体分开保存；所有自动归并都有显式标识符证据，不因标题、包名或分数相似而直接合并。
 
+项目架构、可复现离线演示及录屏顺序见 [PROJECT.md](PROJECT.md)。
+
 ## 环境与启动
 
 - Python 3.11+，SQLite；无需账号即可运行离线导入、查询、API，以及 GitHub 公共 REST、OSV、NVD 和 CISA 的公开接口（公开接口有速率限制）。
