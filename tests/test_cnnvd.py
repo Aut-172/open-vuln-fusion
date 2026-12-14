@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+from vuln_aggregator.connectors.cnnvd import CnnvdConnector, CnnvdMappingRequired
+from vuln_aggregator.db import Database
+from vuln_aggregator.service import ingest_record, parse_file_records, show_identifier
+
+
+FIXTURE = Path(__file__).with_name("cnnvd_fixture.xml")
+
+
+class CnnvdXmlTests(unittest.TestCase):
+    def test_official_xml_fields_are_retained(self) -> None:
+        record, = CnnvdConnector().records_from_xml(FIXTURE.read_bytes())
+        self.assertEqual(record.envelope.record_id, "CNNVD-202509-2288")
+        self.assertEqual(record.envelope.source_modified_at, "2025-09-18")
+        self.assertEqual(record.envelope.payload["cve_id"], "CVE-2025-43346")
+        self.assertEqual(record.envelope.payload["cvss"][0]["score"], "5.5")
+        self.assertEqual(record.envelope.payload["severity"][0]["technical"], "中危")
+        self.assertEqual(len(record.envelope.payload["references"]), 2)
+        self.assertIn("PAV:1.0:o:apple:tvos:", record.envelope.payload["pav_uris"][0])
+        self.assertEqual(record.content_type, "application/xml")
+
+    def test_zip_import_and_traceable_aggregation(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cnnvd.zip"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("cnnvd.xml", FIXTURE.read_bytes())
+            record, = parse_file_records("cnnvd", path)
+            db = Database(Path(directory) / "data.db", Path(directory) / "raw")
+            result = ingest_record(db, record)
+            self.assertEqual(result["status"], "created")
+            self.assertEqual(ingest_record(db, record)["status"], "observed")
+            view, = show_identifier(db, "CVE-2025-43346")
+            self.assertEqual(len(view["sources"]), 1)
+            self.assertEqual(view["sources"][0]["source"], "cnnvd")
+            with db.connect() as connection:
+                self.assertEqual(connection.execute("SELECT count(*) FROM severity_assessments").fetchone()[0], 2)
+                self.assertEqual(connection.execute("SELECT count(*) FROM affected_assertions").fetchone()[0], 1)
+
+    def test_rejects_foreign_layout_entities_and_missing_identifier(self) -> None:
+        connector = CnnvdConnector()
+        with self.assertRaises(CnnvdMappingRequired):
+            list(connector.records_from_xml(b"<foreign/>"))
+        with self.assertRaises(ValueError):
+            list(connector.records_from_xml(b'<!DOCTYPE cnnvd [<!ENTITY x "boom">]><cnnvd><cnnvd_items/></cnnvd>'))
+        with self.assertRaises(ValueError):
+            list(connector.records_from_xml(b"<cnnvd><cnnvd_items/></cnnvd>"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+

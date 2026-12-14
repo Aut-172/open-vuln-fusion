@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cnnvd publisher="CNNVD" date="2025-10-01" date_range="当日" structure="增强版">
+<cnnvd_items><cnnvd_id>CNNVD-202509-2288</cnnvd_id><cve_id>CVE-2025-43346</cve_id>
+<name>Apple tvOS 漏洞</name><aliases><alias>tvOS 安全漏洞</alias></aliases>
+<vendor>Apple</vendor><product>tvOS</product><vuln_descript>测试描述</vuln_descript>
+<vuln_type>跨站脚本</vuln_type><severity><technicalseverity>中危</technicalseverity><overallseverity>高危</overallseverity></severity>
+<cvss><cvss_base><cvss_version>3.1</cvss_version><cvss_score>5.5</cvss_score><cvss_vector>CVSS:3.1/AV:L</cvss_vector></cvss_base></cvss>
+<published>2025-09-15</published><modified>2025-09-18</modified>
+<PAV><PAV_VA><PAVList><PAVUri>PAV:1.0:o:apple:tvos:*:*:*:*:*:*:*:*</PAVUri></PAVList></PAV_VA></PAV>
+<references><reference><url>https://example.org/advisory</url><tags>Vendor Advisory</tags></reference></references>
+<patch_url>https://example.org/patch</patch_url>
+</cnnvd_items></cnnvd>

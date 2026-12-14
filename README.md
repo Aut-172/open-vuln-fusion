@@ -8,15 +8,16 @@
 - 原始 JSON/XML 快照按 SHA-256 保存到 `raw/`，数据库只保存路径和元数据。
 - 同一来源记录内容不变时幂等，内容变化时创建不可变修订。
 - 同步批次、游标、失败回滚和隔离记录。
-- OSV、NVD、GitHub Advisory、CISA KEV 连接器；CNNVD 提供不猜字段的可替换 XML 快照框架。
+- OSV、NVD、GitHub Advisory、CISA KEV 连接器；CNNVD 按官方 XML 描述规范解析 XML 和 ZIP 快照。
 - 硬关联、OSV `aliases`、`upstream`/`related` 关系、软候选和来源字段溯源。
 - 只读 JSON API 和 JSON 导出，不要求额外 Web 框架。
-- 内置调度循环：NVD 2 小时、OSV/GitHub 4 小时、CISA 6 小时、CNNVD 每天；CNNVD 未配置正式 XML 映射时安全跳过。
+- 内置调度循环：NVD 2 小时、OSV/GitHub 4 小时、CISA 6 小时、CNNVD 每天；CNNVD 公开网络下载不可用时安全跳过。
 - CLI 示例：
 
 ```powershell
 python -m vuln_aggregator init --db data/vulns.db --raw-dir raw
 python -m vuln_aggregator ingest-file --db data/vulns.db --raw-dir raw --source osv --file samples/osv.json
+python -m vuln_aggregator ingest-file --db data/vulns.db --raw-dir raw --source cnnvd --file tests/cnnvd_fixture.xml
 python -m vuln_aggregator show --db data/vulns.db --raw-dir raw CVE-2024-0001
 python -m vuln_aggregator export --db data/vulns.db --raw-dir raw CVE-2024-0001 --out reports/CVE-2024-0001.json
 python -m vuln_aggregator serve --db data/vulns.db --raw-dir raw

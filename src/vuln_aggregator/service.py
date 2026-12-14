@@ -60,6 +60,9 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
 def parse_file_records(source: str, path: str | Path) -> list[FetchedRecord]:
     path = Path(path)
     raw = path.read_bytes()
+    if source.lower() == "cnnvd" and path.suffix.lower() == ".zip":
+        from .connectors.cnnvd import CnnvdConnector
+        return list(CnnvdConnector().records_from_zip(raw))
     if path.suffix.lower() == ".xml":
         from .connectors.cnnvd import CnnvdConnector
         return list(CnnvdConnector().records_from_xml(raw))

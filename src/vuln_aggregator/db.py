@@ -418,7 +418,7 @@ class Database:
                     "INSERT INTO text_assertions(id, revision_id, field_name, language, value) VALUES (?, ?, ?, ?, ?)",
                     (str(uuid4()), revision_id, field_name, language, value),
                 )
-        severity_values = payload.get("severity", []) if isinstance(payload.get("severity"), list) else [payload.get("severity")]
+        severity_values = list(payload.get("severity", [])) if isinstance(payload.get("severity"), list) else [payload.get("severity")]
         if payload.get("cvss"):
             cvss = payload["cvss"]
             severity_values.extend(cvss if isinstance(cvss, list) else [cvss])
@@ -500,4 +500,11 @@ def _extract_affected(payload: dict[str, Any], source: str) -> list[dict[str, An
         if payload.get("product") or payload.get("vendorProject"):
             affected.append({"ecosystem": "cisa", "name": f"{payload.get('vendorProject', '')}/{payload.get('product', '')}".strip("/"),
                              "range": None, "fixed_version": None, "events": [], "raw": payload})
+    elif source == "cnnvd":
+        if payload.get("vendor") or payload.get("product"):
+            affected.append({"ecosystem": "cnnvd", "name": f"{payload.get('vendor', '')}/{payload.get('product', '')}".strip("/"),
+                             "range": None, "fixed_version": None, "events": [], "raw": payload})
     return affected
+
+
+
