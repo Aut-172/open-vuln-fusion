@@ -2,7 +2,7 @@
 
 课程项目：将 OSV、NVD、GitHub Advisory、CISA KEV 和 CNNVD 的来源记录与统一漏洞实体分开保存；所有自动归并都有显式标识符证据，不因标题、包名或分数相似而直接合并。
 
-项目架构、可复现离线演示及录屏顺序见 [PROJECT.md](PROJECT.md)。
+第一次使用请先按 [快速开始](GETTING_STARTED.md) 安装并完成离线自检，再按需启用在线数据源；项目架构、可复现离线演示及录屏顺序见 [PROJECT.md](PROJECT.md)。
 
 ## 环境与启动
 

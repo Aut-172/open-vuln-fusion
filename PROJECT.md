@@ -18,6 +18,8 @@
 
 ## 安装与离线演示（Windows PowerShell）
 
+首次安装、CNNVD 登录接管、磁盘空间与常见错误处理见 [快速开始](GETTING_STARTED.md)。
+
 在仓库根目录执行：
 
 ```powershell
