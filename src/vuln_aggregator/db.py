@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import tempfile
 from threading import Lock
 from typing import Any, Iterator
 from uuid import uuid4
@@ -240,6 +243,15 @@ SOURCE_INFO = {
 }
 
 
+def _verify_raw_file(path: Path, digest: str) -> None:
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    if checksum.hexdigest() != digest:
+        raise OSError(f"raw artifact SHA-256 mismatch: {path}")
+
+
 class Database:
     def __init__(self, path: str | Path, raw_root: str | Path = "raw") -> None:
         self.path = Path(path)
@@ -360,15 +372,30 @@ class Database:
     def save_raw(self, source: str, raw_bytes: bytes, content_type: str, source_modified_at: str | None = None,
                  sync_run_id: str | None = None) -> tuple[str, str, str]:
         digest = sha256_bytes(raw_bytes)
+        with self.connect() as connection:
+            existing = connection.execute("SELECT id, path FROM raw_artifacts WHERE sha256=?", (digest,)).fetchone()
+        if existing:
+            _verify_raw_file(Path(existing["path"]), digest)
+            return existing["id"], digest, existing["path"]
         extension = "xml" if "xml" in content_type else "json"
         target = self.raw_root / source / f"{digest}.{extension}"
         target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
-            target.write_bytes(raw_bytes)
+        if target.exists() or target.is_symlink():
+            _verify_raw_file(target, digest)
+        else:
+            descriptor, filename = tempfile.mkstemp(prefix=".raw-", dir=target.parent)
+            temporary = Path(filename)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(raw_bytes)
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
         artifact_id = str(uuid4())
         with self.connect() as connection:
             existing = connection.execute("SELECT id, path FROM raw_artifacts WHERE sha256=?", (digest,)).fetchone()
             if existing:
+                _verify_raw_file(Path(existing["path"]), digest)
                 artifact_id = existing["id"]
                 target = Path(existing["path"])
             else:

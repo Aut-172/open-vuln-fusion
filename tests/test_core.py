@@ -32,6 +32,29 @@ class CoreTests(unittest.TestCase):
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
         return ingest_record(self.db, FetchedRecord(envelope_from_payload(source, payload), raw))
 
+    def test_raw_file_is_immutable_and_existing_bytes_are_verified(self) -> None:
+        raw = b'{"id":"OSV-2026-raw"}'
+        artifact_id, digest, path = self.db.save_raw("osv", raw, "application/json")
+        self.assertEqual(self.db.save_raw("osv", raw, "application/json"), (artifact_id, digest, path))
+        self.assertEqual(list(Path(path).parent.glob(".raw-*")), [])
+        Path(path).write_bytes(b"truncated")
+        with self.assertRaisesRegex(OSError, "SHA-256 mismatch"):
+            self.db.save_raw("osv", raw, "application/json")
+        self.assertEqual(Path(path).read_bytes(), b"truncated")
+
+    def test_untracked_partial_raw_file_is_not_overwritten(self) -> None:
+        import hashlib
+
+        raw = b'{"id":"OSV-2026-partial"}'
+        digest = hashlib.sha256(raw).hexdigest()
+        target = self.db.raw_root / "osv" / f"{digest}.json"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"incomplete")
+        with self.assertRaisesRegex(OSError, "SHA-256 mismatch"):
+            self.db.save_raw("osv", raw, "application/json")
+        with self.db.connect() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM raw_artifacts").fetchone()[0], 0)
+
     def test_duplicate_osv_is_one_revision(self) -> None:
         payload = {"id": "OSV-2024-1", "aliases": ["CVE-2024-0001"], "summary": "demo"}
         first = self.ingest("osv", payload)
