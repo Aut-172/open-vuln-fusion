@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -20,7 +21,11 @@ except ImportError:  # optional login dependencies are not installed
     algorithms = None
     modes = None
 
-from vuln_aggregator.cnnvd_auth import login_cnnvd
+from vuln_aggregator.cnnvd_auth import (
+    CnnvdCaptchaError,
+    login_cnnvd,
+    login_with_fallback,
+)
 
 
 def _png(image) -> str:
@@ -129,6 +134,34 @@ class CnnvdLoginTests(unittest.TestCase):
             login_cnnvd("", "test-password")
         with self.assertRaisesRegex(ValueError, "CNNVD_PASSWORD"):
             login_cnnvd("test@example.com", "")
+
+    def test_manual_fallback_runs_only_after_captcha_failure(self) -> None:
+        with httpx.Client() as client:
+            with patch("builtins.print"), \
+                    patch("vuln_aggregator.cnnvd_auth.login_cnnvd",
+                          side_effect=CnnvdCaptchaError("slider failed")), \
+                    patch("vuln_aggregator.cnnvd_manual.manual_login",
+                          return_value={"token": "manual-token",
+                                        "cookies": [{"name": "session", "value": "cookie",
+                                                     "domain": "www.cnnvd.org.cn"}],
+                                        "user_agent": "manual-agent"}) as manual:
+                token = login_with_fallback(client, "test@example.com", "test-password")
+            self.assertEqual(token, "manual-token")
+            manual.assert_called_once()
+            self.assertEqual(client.cookies.get("session"), "cookie")
+            self.assertEqual(client.headers["User-Agent"], "manual-agent")
+
+    def test_force_manual_skips_api_login(self) -> None:
+        with httpx.Client() as client:
+            with patch("vuln_aggregator.cnnvd_auth.login_cnnvd") as api_login, \
+                    patch("vuln_aggregator.cnnvd_manual.manual_login",
+                          return_value={"token": "manual-token", "cookies": [],
+                                        "user_agent": "manual-agent"}) as manual:
+                token = login_with_fallback(client, "test@example.com", "test-password",
+                                            force_manual=True)
+            self.assertEqual(token, "manual-token")
+            api_login.assert_not_called()
+            manual.assert_called_once()
 
 
 if __name__ == "__main__":

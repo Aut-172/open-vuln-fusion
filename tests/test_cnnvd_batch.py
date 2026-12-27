@@ -98,7 +98,7 @@ class CnnvdBatchTests(unittest.TestCase):
                         "record_ids": ["CNNVD-2026-1"]}
 
             with patch.dict(os.environ, {"CNNVD_TOKEN": ""}), \
-                    patch("vuln_aggregator.cnnvd_batch.login_cnnvd",
+                    patch("vuln_aggregator.cnnvd_batch.login_with_fallback",
                           return_value="test-token") as login, \
                     patch("vuln_aggregator.cnnvd_batch.fetch_detail_xml",
                           side_effect=fake_fetch), \

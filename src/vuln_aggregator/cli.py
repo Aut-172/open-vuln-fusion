@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     cnnvd_fetch.add_argument("detail_id", help="numeric vulId from the official detail page")
     cnnvd_fetch.add_argument("--out", required=True, help="new XML file path")
     cnnvd_batch = subparsers.add_parser(
-        "cnnvd-batch", help="download an explicit list of official CNNVD detail XMLs")
+        "cnnvd-batch", help="download an explicit list of official CNNVD detail XMLs (fallback)")
     cnnvd_batch.add_argument("--ids-file", required=True,
                              help="UTF-8 file with numeric CNNVD vulIds (one per line or comma/space separated)")
     cnnvd_batch.add_argument("--out-dir", required=True, help="directory for cnnvd-<id>.xml files")
@@ -72,6 +72,28 @@ def build_parser() -> argparse.ArgumentParser:
                              help="maximum unique IDs per run, 1-100 (default: 50)")
     cnnvd_batch.add_argument("--delay", type=float, default=1.0,
                              help="seconds between detail downloads, 0.5-60 (default: 1.0)")
+    cnnvd_batch.add_argument("--no-manual-fallback", action="store_true",
+                             help="fail instead of opening visible Chrome when the automatic slider fails")
+    cnnvd_batch.add_argument("--manual-timeout", type=int, default=300,
+                             help="seconds allowed for visible manual login (default: 300)")
+    cnnvd_package = subparsers.add_parser(
+        "cnnvd-package",
+        help="download official CNNVD yearly data packages (default CNNVD acquisition route)")
+    cnnvd_package.add_argument("--out-dir", default="data/cnnvd-packages",
+                               help="destination directory (default: data/cnnvd-packages)")
+    cnnvd_package.add_argument("--year", action="append", type=int,
+                               help="yearly package year; may be repeated; default: every year")
+    cnnvd_package.add_argument("--list", action="store_true",
+                               help="list the selected official packages and exit")
+    cnnvd_package.add_argument("--refresh", action="store_true",
+                               help="replace package files that already exist")
+    cnnvd_package.add_argument("--email", help="CNNVD login email; defaults to CNNVD_EMAIL")
+    cnnvd_package.add_argument("--delay", type=float, default=1.0,
+                               help="seconds between package downloads, 0.5-60 (default: 1.0)")
+    cnnvd_package.add_argument("--no-manual-fallback", action="store_true",
+                               help="fail instead of opening visible Chrome when the automatic slider fails")
+    cnnvd_package.add_argument("--manual-timeout", type=int, default=300,
+                               help="seconds allowed for visible manual login (default: 300)")
     return parser
 
 
@@ -84,12 +106,41 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "cnnvd-batch":
         from .cnnvd_batch import batch_download
+        if args.manual_timeout < 1:
+            parser.error("--manual-timeout must be positive")
         result = batch_download(
             args.ids_file,
             args.out_dir,
             email=args.email,
             limit=args.limit,
             delay=args.delay,
+            manual_fallback=not args.no_manual_fallback,
+            manual_timeout=args.manual_timeout,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "cnnvd-package":
+        from .cnnvd_packages import (download_packages, list_cnnvd_packages,
+                                     select_yearly_packages)
+        if args.manual_timeout < 1:
+            parser.error("--manual-timeout must be positive")
+        selected = select_yearly_packages(list_cnnvd_packages(), args.year)
+        if args.list:
+            print(json.dumps({
+                "packages": selected,
+                "count": len(selected),
+                "total_bytes": sum(int(package.get("packageSize") or 0)
+                                   for package in selected),
+            }, ensure_ascii=False, indent=2))
+            return 0
+        result = download_packages(
+            selected,
+            args.out_dir,
+            email=args.email,
+            refresh=args.refresh,
+            delay=args.delay,
+            manual_fallback=not args.no_manual_fallback,
+            manual_timeout=args.manual_timeout,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

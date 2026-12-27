@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from io import BytesIO
 import re
+import tarfile
 from typing import Iterator
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -17,6 +18,7 @@ class CnnvdMappingRequired(RuntimeError):
 
 MAX_XML_BYTES = 50 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 250 * 1024 * 1024
+MAX_TAR_DECOMPRESSED_BYTES = 1024 * 1024 * 1024
 
 
 def _text(element: ElementTree.Element, name: str) -> str | None:
@@ -94,3 +96,17 @@ class CnnvdConnector(Connector):
                 if member.file_size > MAX_XML_BYTES or total > MAX_ARCHIVE_BYTES:
                     raise ValueError("CNNVD archive exceeds the decompressed size limit")
                 yield from self.records_from_xml(archive.read(member))
+
+    def records_from_tar_gz(self, raw_archive: bytes) -> Iterator[FetchedRecord]:
+        with tarfile.open(fileobj=BytesIO(raw_archive), mode="r:gz") as archive:
+            total = 0
+            for member in archive:
+                if not member.isfile() or not member.name.lower().endswith(".xml"):
+                    continue
+                total += member.size
+                if member.size > MAX_XML_BYTES or total > MAX_TAR_DECOMPRESSED_BYTES:
+                    raise ValueError("CNNVD archive exceeds the decompressed size limit")
+                source = archive.extractfile(member)
+                if source is None:
+                    continue
+                yield from self.records_from_xml(source.read())

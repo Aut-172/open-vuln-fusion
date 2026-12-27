@@ -20,6 +20,10 @@ _USER_AGENT = (
 _DEFAULT_CAPTCHA_ATTEMPTS = 5
 
 
+class CnnvdCaptchaError(CnnvdAuthError):
+    """The local captcha helper could not produce an accepted slider result."""
+
+
 def read_cnnvd_password() -> str | None:
     """Read CNNVD_PASSWORD from the environment, then Windows user settings."""
     password = os.getenv("CNNVD_PASSWORD")
@@ -34,7 +38,7 @@ def read_cnnvd_password() -> str | None:
         return None
 
 
-def _browser_headers(referer_path: str = "/login") -> dict[str, str]:
+def browser_headers(referer_path: str = "/login") -> dict[str, str]:
     return {
         "User-Agent": _USER_AGENT,
         "Origin": BASE_URL,
@@ -103,7 +107,7 @@ def login_cnnvd(email: str | None = None, password: str | None = None,
 
     owns_client = client is None
     client = client or httpx.Client(timeout=30, follow_redirects=False)
-    headers = _browser_headers()
+    headers = browser_headers()
     try:
         verified = None
         last_error = "no captcha response"
@@ -147,7 +151,7 @@ def login_cnnvd(email: str | None = None, password: str | None = None,
                 break
             last_error = f"code={check_result.get('code')}, message={check_result.get('message')}"
         if verified is None:
-            raise CnnvdAuthError(
+            raise CnnvdCaptchaError(
                 f"CNNVD captcha verification failed after {captcha_attempts} attempts: {last_error}")
         if not isinstance(verified, dict) or not verified.get("token") or not verified.get("captchaVerity"):
             raise CnnvdAuthError("CNNVD captcha check returned an incomplete verification result")
@@ -177,3 +181,62 @@ def login_cnnvd(email: str | None = None, password: str | None = None,
     finally:
         if owns_client:
             client.close()
+
+
+def _apply_manual_session(client: httpx.Client, session: dict) -> str:
+    token = session.get("token")
+    if not isinstance(token, str) or not token:
+        raise RuntimeError("manual CNNVD login did not return a token")
+    for cookie in session.get("cookies") or []:
+        if not isinstance(cookie, dict) or not cookie.get("name"):
+            continue
+        client.cookies.set(
+            cookie["name"],
+            cookie.get("value", ""),
+            domain=cookie.get("domain", "www.cnnvd.org.cn"),
+            path=cookie.get("path", "/"),
+        )
+    user_agent = session.get("user_agent")
+    if isinstance(user_agent, str) and user_agent:
+        client.headers["User-Agent"] = user_agent
+    return token
+
+
+def login_with_fallback(client: httpx.Client, email: str | None = None,
+                        password: str | None = None, token: str | None = None,
+                        force_manual: bool = False, manual_fallback: bool = True,
+                        manual_timeout: int = 300,
+                        captcha_attempts: int = _DEFAULT_CAPTCHA_ATTEMPTS) -> str:
+    """Return a CNNVD token, using visible Chrome only as a last resort.
+
+    The normal path is the direct API login with local slider solving (no
+    browser window). If the solver cannot pass after the configured attempts,
+    or credentials are unavailable and manual fallback is allowed, a visible
+    Chrome window is opened for the user to complete the login and slider.
+    """
+    if not force_manual:
+        token = token or os.getenv("CNNVD_TOKEN")
+        if token:
+            return token
+    email = (email or os.getenv("CNNVD_EMAIL") or "").strip()
+    resolved_password = password if password is not None else read_cnnvd_password()
+
+    if force_manual or not email or not resolved_password:
+        if not force_manual and not manual_fallback:
+            raise ValueError("CNNVD login email/password is required when manual fallback is disabled")
+        from .cnnvd_manual import manual_login
+
+        session = manual_login(email, resolved_password, timeout=manual_timeout)
+        return _apply_manual_session(client, session)
+
+    try:
+        return login_cnnvd(email, resolved_password, client=client,
+                           captcha_attempts=captcha_attempts)
+    except CnnvdCaptchaError:
+        if not manual_fallback:
+            raise
+        print("自动滑块未通过，打开可见 Chrome 窗口等待人工登录。", flush=True)
+        from .cnnvd_manual import manual_login
+
+        session = manual_login(email, resolved_password, timeout=manual_timeout)
+        return _apply_manual_session(client, session)

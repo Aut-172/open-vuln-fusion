@@ -74,6 +74,10 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
 def parse_file_records(source: str, path: str | Path) -> list[FetchedRecord]:
     path = Path(path)
     raw = path.read_bytes()
+    lower_name = path.name.lower()
+    if source.lower() == "cnnvd" and lower_name.endswith((".tar.gz", ".tgz")):
+        from .connectors.cnnvd import CnnvdConnector
+        return list(CnnvdConnector().records_from_tar_gz(raw))
     if source.lower() == "cnnvd" and path.suffix.lower() == ".zip":
         from .connectors.cnnvd import CnnvdConnector
         return list(CnnvdConnector().records_from_zip(raw))

@@ -3,6 +3,7 @@ from __future__ import annotations
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import tarfile
 import unittest
 from zipfile import ZipFile
 
@@ -92,6 +93,18 @@ class CnnvdXmlTests(unittest.TestCase):
             with db.connect() as connection:
                 self.assertEqual(connection.execute("SELECT count(*) FROM severity_assessments").fetchone()[0], 2)
                 self.assertEqual(connection.execute("SELECT count(*) FROM affected_assertions").fetchone()[0], 1)
+
+    def test_official_tar_gz_package_layout_is_supported(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vuln_2026_without_pav_u1.tar.gz"
+            with tarfile.open(path, "w:gz") as archive:
+                for name, data in (("package/CNNVD-202509-2288.xml", FIXTURE.read_bytes()),
+                                   ("package/readme.txt", b"not XML")):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    archive.addfile(info, BytesIO(data))
+            record, = parse_file_records("cnnvd", path)
+            self.assertEqual(record.envelope.payload["cnnvd_id"], "CNNVD-202509-2288")
 
     def test_document_publication_date_does_not_create_revision(self) -> None:
         with TemporaryDirectory() as directory:

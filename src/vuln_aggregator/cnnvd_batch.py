@@ -7,7 +7,7 @@ import time
 
 import httpx
 
-from .cnnvd_auth import login_cnnvd
+from .cnnvd_auth import login_with_fallback
 from .cnnvd_download import BASE_URL, CnnvdAuthError, fetch_detail_xml
 
 
@@ -64,7 +64,8 @@ def read_detail_ids(path: str | Path, limit: int = DEFAULT_BATCH_LIMIT) -> list[
 
 def batch_download(ids_file: str | Path, out_dir: str | Path, email: str | None = None,
                    token: str | None = None, limit: int = DEFAULT_BATCH_LIMIT,
-                   delay: float = DEFAULT_BATCH_DELAY_SECONDS) -> dict:
+                   delay: float = DEFAULT_BATCH_DELAY_SECONDS,
+                   manual_fallback: bool = True, manual_timeout: int = 300) -> dict:
     """Download one explicit, bounded list of CNNVD detail XML files.
 
     The batch makes at most one login, reuses the session, skips files that
@@ -98,7 +99,9 @@ def batch_download(ids_file: str | Path, out_dir: str | Path, email: str | None 
         },
     ) as client:
         if not token and needs_download:
-            token = login_cnnvd(email=email, client=client)
+            token = login_with_fallback(
+                client, email=email, manual_fallback=manual_fallback,
+                manual_timeout=manual_timeout)
         for detail_id in ids:
             destination = out_dir / f"cnnvd-{detail_id}.xml"
             if destination.exists():
