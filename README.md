@@ -36,7 +36,7 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw schedule --poll-secon
 - 对于耗时较长或可能跨进程重启的下载，可先用支持断点续传的工具保存官方 `all.zip`，再执行 `sync --source osv --archive <本地ZIP路径>`；这次导入按完整快照处理并在成功后推进游标，后续增量仍使用官方修改列表。不要把未下载完成的文件作为 `--archive` 输入。
 - GitHub 使用无需登录的[公共全局公告 REST API](https://docs.github.com/en/rest/security-advisories/global-advisories)，通过 `updated` 时间过滤和响应头中的 `after` 游标分页；匿名全量同步在官方速率限制触发后等待重置再继续，因此可能运行数小时；可选配置 `GITHUB_TOKEN` 提高限额。NVD 使用 CVE API 2.0，`NVD_API_KEY` 可选。
 - CISA 每次对比完整 KEV 目录，并将收到的整个原始目录按 SHA-256 留存到同步批次；目录移除将创建带 `_catalog_removed` 的撤回修订，不物理删除。所有网络同步遇到解析失败/隔离记录都不推进游标；失败后下一次重试。
-- 自动调度频率：NVD 2 小时、OSV/GitHub 4 小时、CISA 6 小时、CNNVD 1 天；时间游标重叠 10 分钟。进程持续运行满 7 天后会对 OSV、NVD、GitHub 进行每周全量一致性检查（CISA 本来就是全量），失败的全量检查会重试。调度进程需持续运行；进程重启后由数据库游标继续增量同步，内存中的上次全量检查时间会重置。
+- 自动调度频率：NVD 2 小时、OSV/GitHub 4 小时、CISA 6 小时、CNNVD 1 天；时间游标重叠 10 分钟。从首次启动调度起每 7 天对 OSV、NVD、GitHub 进行全量一致性检查（CISA 本来就是全量），失败的全量检查会重试。调度检查点及上次成功同步记录存于数据库，重启不重置周期；调度进程仍需持续运行，停机期间的检查在重启后补做。
 - 同一个 SQLite 数据库不要同时运行多个独立的 `sync` 进程；SQLite 写事务会互相争用，可能产生 `database is locked` 隔离记录。按来源串行同步，或使用单个调度进程。
 - `status` 使用 SQLite 只读连接，不初始化或修改数据库；显示各来源记录数、累计隔离数、游标和最近批次。运行中的批次尚无最终抓取统计，未完成的批次不会推进游标。
 
@@ -60,6 +60,18 @@ CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展
 
 运行 `python -m unittest discover -v` 验证核心归并、时间游标、CNNVD XML/ZIP、CISA 目录移除、来源字段保留和 CLI 查询。测试样本属于合成 fixture，不代表 CNNVD 官网实际数据包。
 
+## 备份与恢复
+
+对运行中的数据库使用 SQLite 在线快照，并复制快照引用的每份原始文件；备份目录内路径可迁移。逐份检查 SHA-256、SQLite 完整性与外键，只有全部通过才发布备份目录；缺失或被安全软件拦截的原文会导致备份失败，而不是生成伪完整副本。备份期间应避免删除原始文件，预留数据库及原文的额外空间；不要把备份上传到公开 Git 仓库。
+
+```powershell
+python -m vuln_aggregator --db data/vulns.db --raw-dir raw backup E:\VulnBackups\snapshot-001
+python -m vuln_aggregator verify-backup E:\VulnBackups\snapshot-001
+python -m vuln_aggregator --db D:\Recovered\vulns.db --raw-dir D:\Recovered\raw restore E:\VulnBackups\snapshot-001
+```
+
+每次备份使用**不存在的新目录**，恢复使用**不存在的数据库文件和原文目录**，不能覆盖现有数据。恢复会校验备份，再把原文路径重定位到目标目录；旧的物化查询缓存会丢弃并按需重建。如果隔离记录另行引用了外部原始路径，备份会明确失败，需先处理该依赖。应在独立磁盘上保留多代备份，并定期做真实恢复演练；当前未提供自动上传云端、加密或生产级多机一致性保障。
+
 ## 真实数据验收记录
 
 2026-12-14 在本机 `data/acceptance.db`、`data/acceptance-raw/` 验证：CISA KEV 完整目录 1826 条、NVD 最近更新 39 条均成功入库且无隔离记录；另针对 `CVE-2021-44228` 从 NVD、GitHub 和 OSV 各导入一条官方记录，与 CISA 合并为一个四源聚合视图。四条原始文件的 SHA-256、SQLite `integrity_check` 与外键检查均通过；三个只读 API 端点返回正常。`python -m unittest discover -v` 已通过 42 项。这些是实际联通及有限范围验收，**不是** OSV/NVD/GitHub 全量验收。
@@ -68,7 +80,7 @@ CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展
 
 获准使用 E 盘后，已将官方 OSV `all.zip` 下载并校验 ZIP 目录，路径为 `E:\VulnAggregatorAcceptance\osv-all.zip`，包含 2,701,063 个 JSON 条目、解压内容合计约 17 GB。跨整个压缩包等间距抽样 1,001 条，全部成功导入且无隔离记录，耗时约 80 秒，SQLite 文件约 34 MB、原始文件约 6.6 MB；抽样不推进 OSV 同步游标。按此样本**粗略外推**，全量数据库与原始文件可能超过 100 GB，另需保留压缩包；E 盘下载后仅余约 88 GB，因此未冒险运行 270 万条全量导入。该外推并非全量结果，需更大数据盘或缩小验收范围后继续。
 
-当前有限验收数据已通过 SQLite 在线备份存至 `data/acceptance-backup/acceptance.db`，原始文件压缩至 `data/acceptance-backup/raw.zip`（均被 Git 忽略）。恢复时将数据库放回 `data/acceptance.db`，并把 ZIP 内容解压到 `data/acceptance-raw/`，保持数据库中记录的相对路径；同盘备份不能替代异盘备份。
+早期有限验收数据曾手工在线备份至 `data/acceptance-backup/`（同盘，不能替代异盘备份）。新备份命令可选择其他磁盘，且会校验原始文件与数据库；旧备份仍需按原路径手工恢复。
 
 ### E 盘抽样验收（2026-12-14）
 

@@ -53,12 +53,28 @@ def build_parser() -> argparse.ArgumentParser:
     candidates.add_argument("source_record_id")
     skips = subparsers.add_parser("candidate-skips", help="show package names omitted from pairwise candidate generation")
     skips.add_argument("source_record_id")
+    backup = subparsers.add_parser("backup", help="create a verified portable database and raw-file bundle")
+    backup.add_argument("destination")
+    verify = subparsers.add_parser("verify-backup", help="verify a portable backup bundle")
+    verify.add_argument("bundle")
+    restore = subparsers.add_parser("restore", help="restore a backup to new database and raw paths")
+    restore.add_argument("bundle")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command in ("backup", "verify-backup", "restore"):
+        from .backup import create_backup, restore_backup, verify_backup
+        if args.command == "verify-backup":
+            result = verify_backup(args.bundle)
+        elif args.command == "backup":
+            result = create_backup(Database(args.db, args.raw_dir), args.destination)
+        else:
+            result = restore_backup(args.bundle, Database(args.db, args.raw_dir))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "status":
         with closing(sqlite3.connect(Path(args.db).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             connection.row_factory = sqlite3.Row
