@@ -62,6 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
     cnnvd_fetch = subparsers.add_parser("cnnvd-fetch", help="fetch one official detail XML using CNNVD_TOKEN")
     cnnvd_fetch.add_argument("detail_id", help="numeric vulId from the official detail page")
     cnnvd_fetch.add_argument("--out", required=True, help="new XML file path")
+    cnnvd_batch = subparsers.add_parser(
+        "cnnvd-batch", help="download an explicit list of official CNNVD detail XMLs")
+    cnnvd_batch.add_argument("--ids-file", required=True,
+                             help="UTF-8 file with numeric CNNVD vulIds (one per line or comma/space separated)")
+    cnnvd_batch.add_argument("--out-dir", required=True, help="directory for cnnvd-<id>.xml files")
+    cnnvd_batch.add_argument("--email", help="CNNVD login email; defaults to CNNVD_EMAIL")
+    cnnvd_batch.add_argument("--limit", type=int, default=50,
+                             help="maximum unique IDs per run, 1-100 (default: 50)")
+    cnnvd_batch.add_argument("--delay", type=float, default=1.0,
+                             help="seconds between detail downloads, 0.5-60 (default: 1.0)")
     return parser
 
 
@@ -71,6 +81,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "cnnvd-fetch":
         from .cnnvd_download import fetch_detail_xml
         print(json.dumps(fetch_detail_xml(args.detail_id, args.out), ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "cnnvd-batch":
+        from .cnnvd_batch import batch_download
+        result = batch_download(
+            args.ids_file,
+            args.out_dir,
+            email=args.email,
+            limit=args.limit,
+            delay=args.delay,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.command in ("backup", "verify-backup", "restore"):
         from .backup import create_backup, restore_backup, verify_backup

@@ -14,24 +14,11 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.selenium_manager import SeleniumManager
-from selenium.webdriver.support import expected_conditions as expected
 from selenium.webdriver.support.ui import WebDriverWait
 
+from vuln_aggregator.cnnvd_auth import read_cnnvd_password
 from vuln_aggregator.cnnvd_download import fetch_detail_xml
 from vuln_aggregator.slider import solve_slider
-
-
-def _password() -> str | None:
-    password = os.getenv("CNNVD_PASSWORD")
-    if password or os.name != "nt":
-        return password
-    import winreg
-
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as environment:
-            return winreg.QueryValueEx(environment, "CNNVD_PASSWORD")[0]
-    except FileNotFoundError:
-        return None
 
 
 def _captcha_visible(browser) -> bool:
@@ -115,8 +102,13 @@ def _fill_login(browser, email: str, password: str) -> None:
     username.send_keys(email)
     password_field.clear()
     password_field.send_keys(password)
-    wait.until(expected.element_to_be_clickable(
-        (By.CSS_SELECTOR, ".login-form .submit-btn"))).click()
+    button = wait.until(lambda _driver: next(
+        (candidate for candidate in browser.find_elements(
+            By.CSS_SELECTOR, ".login-form .submit-btn")
+         if candidate.is_displayed() and candidate.is_enabled()),
+        None,
+    ))
+    button.click()
 
 
 def run(detail_id: str, destination: Path, email: str | None, timeout: int,
@@ -134,7 +126,7 @@ def run(detail_id: str, destination: Path, email: str | None, timeout: int,
         browser = webdriver.Chrome(service=Service(executable_path=driver_path), options=options)
         try:
             browser.get("https://www.cnnvd.org.cn/login")
-            password = _password()
+            password = read_cnnvd_password()
             if email and password:
                 _fill_login(browser, email, password)
                 print("登录表单已提交。", flush=True)

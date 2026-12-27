@@ -16,6 +16,11 @@ from .connectors.cnnvd import CnnvdConnector, MAX_XML_BYTES
 
 BASE_URL = "https://www.cnnvd.org.cn"
 APP_ID = "6i8417579268034679HXvp0Kb6r1C2A9"
+AUTH_ERROR_CODES = frozenset({401, 5101, 5105, 5107})
+
+
+class CnnvdAuthError(RuntimeError):
+    """The CNNVD session is invalid, denied, or lacks the needed permission."""
 
 
 def _response_data(response: httpx.Response, operation: str):
@@ -28,8 +33,11 @@ def _response_data(response: httpx.Response, operation: str):
     if not isinstance(result, dict):
         raise RuntimeError(f"CNNVD {operation} returned an unexpected response")
     if result.get("code") != 200 or not result.get("data"):
-        raise RuntimeError(f"CNNVD {operation} rejected the request: code={result.get('code')}, "
-                           f"message={result.get('message')}")
+        message = (f"CNNVD {operation} rejected the request: code={result.get('code')}, "
+                   f"message={result.get('message')}")
+        if result.get("code") in AUTH_ERROR_CODES:
+            raise CnnvdAuthError(message)
+        raise RuntimeError(message)
     return result["data"]
 
 

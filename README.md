@@ -42,7 +42,7 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw schedule --poll-secon
 
 ### CNNVD
 
-字段来自 CNNVD 官网《网络安全漏洞信息 XML 描述规范》，解析 `cnnvd/cnnvd_items` 中的 `cnnvd_id`、`cve_id`、描述、严重度、CVSS、PAV 和参考链接。支持官方 XML 文件或包含 XML 文件的 ZIP 包：
+字段来自 CNNVD 官网《网络安全漏洞信息 XML 描述规范》，解析 `cnnvd/cnnvd_items` 中的 `cnnvd_id`、`cve_id`、描述、严重度、CVSS、PAV 和参考链接。本地导入支持官方 XML 文件或包含 XML 文件的 ZIP 包；平台数据下载页当前提供的是需先解压的 `.tar.gz` 整包：
 
 ```powershell
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source cnnvd --file C:\data\cnnvd.xml
@@ -50,7 +50,7 @@ $env:CNNVD_XML_PATH = "C:\data\cnnvd-package.zip"
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw sync --source cnnvd
 ```
 
-CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放。无账号包列表曾返回 `code=5000`；缺少签名时返回 `code=5111`，匿名访客签名请求返回 `code=5101`。最简便的辅助流程使用可见 Chrome 与 Selenium：脚本从 `CNNVD_PASSWORD` 读取密码（Windows 用户环境变量也支持），填写邮箱和密码并提交；默认仍由使用者在新窗口手动完成滑块，然后脚本从该临时会话下载指定详情 XML。仅使用独立临时浏览器配置，结束后清理；不打印或保存密码、令牌。运行前安装可选依赖 `python -m pip install -e ".[browser]"`（含 Selenium、NumPy 与 OpenCV）：
+CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放（官方包与实名要求见下文）。最简便的辅助流程使用可见 Chrome 与 Selenium：脚本从 `CNNVD_PASSWORD` 读取密码（Windows 用户环境变量也支持），填写邮箱和密码并提交；默认仍由使用者在新窗口手动完成滑块，然后脚本从该临时会话下载指定详情 XML。仅使用独立临时浏览器配置，结束后清理；不打印或保存密码、令牌。运行前安装可选依赖 `python -m pip install -e ".[browser]"`（含 Selenium、NumPy、OpenCV 与登录所需的 cryptography）：
 
 ```powershell
 python examples/cnnvd_browser.py 800238065 --email your-email@example.com --out data/cnnvd-live.xml
@@ -74,6 +74,26 @@ Remove-Item Env:CNNVD_TOKEN
 
 两种方式都只请求指定详情页的官方 `createdXml`，使用官网访客签名接口和已有登录令牌，下载地址必须为 CNNVD 官方 HTTPS XML 路径；验证 XML 后原子发布到不存在的新文件。网站会话过期、权限不足或格式变动时明确失败，不爬取 HTML、不枚举全站。`cnnvd-fetch` 只接收已有令牌，不处理验证码；浏览器辅助脚本默认人工完成滑块，只有显式指定 `--auto-slider` 才启用本机缺口定位。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
 
+### CNNVD 整包与批量详情下载
+
+平台数据下载页当前公开列出 42 个官方包（1998–2026 年年度包，以及 2026 年的月度和日增量包），但 2026-12-28 实测表明：**整包下载接口在登录后仍要求账号完成实名认证**；未实名账号即使能下载详情 XML，也会被整包接口拒绝。本项目不绕过实名认证要求。已实名账号可下载官方 `.tar.gz` 整包，解压后按 XML/ZIP 导入；未实名账号可使用受限的批量详情下载，从自己有权访问的显式 ID 获取单条 XML。
+
+`cnnvd-batch` 在一个登录会话内串行下载显式 ID 列表，不搜索、不枚举详情号：
+
+```powershell
+# ids.txt 每行一个 vulId，也可用逗号/空格分隔；# 开头为注释
+python -m vuln_aggregator cnnvd-batch --ids-file ids.txt --out-dir data/cnnvd-batch --email your-email@example.com --limit 50
+```
+
+- ID 文件为 UTF-8 文本，最多 1 MiB；数值 ID 会去重并保持首次出现顺序。
+- 每次最多 100 个唯一 ID；`--limit` 默认 50。文件超过上限时在登录前直接失败，不静默截断。
+- 默认每个详情下载间隔 1 秒（`--delay` 可设为 0.5–60 秒），不并行；已有 `cnnvd-<id>.xml` 直接跳过，不覆盖。
+- 一次运行只登录一次并复用会话；`CNNVD_TOKEN` 已设置时跳过登录。登录需要 `.[browser]` 中的 OpenCV/NumPy/cryptography，以及 `--email`/`CNNVD_EMAIL` 和 `CNNVD_PASSWORD`；密码不写入日志或输出文件。
+- 认证/权限错误立即停止；其他单条错误记录后继续，但连续 3 条失败会停止，未尝试的 ID 在结果中列出。
+- 直接登录会在本机求解滑块（思路来自 AntiCAP），没有可见浏览器窗口；仅用于本人账号和获准的访问范围。不要把批量模式用于枚举或镜像整库，平台整包权限仍需实名认证。
+
+2026-12-28 用真实账号验证：`cnnvd-batch` 一次登录成功下载 `800238065` 与 `800161229` 两条官方详情 XML；再次运行同一文件时两条均跳过且不再登录。当天 `python -m unittest discover -v` 通过 72 项。
+
 ## 数据与一致性
 
 数据库开启 WAL、外键、索引，并以 `PRAGMA user_version=4` 标记当前模式版本（自动将旧版修订唯一哈希约束迁移为允许恢复旧内容的新修订，并为旧库增加候选限流表和调度检查点）。原始文件放在 `raw/<source>/`、按 SHA-256 去重；`SourceRecord` 的当前修订、历史 `SourceRecordRevision`、`SourceFetchObservation`、隔离记录和同步日志分别保留。聚合视图每个来源都包括 `revision_id`、`raw_path`、`raw_sha256` 与原始字段；不同来源的描述、CVSS、CWE 和受影响范围独立存储。
@@ -82,7 +102,7 @@ Remove-Item Env:CNNVD_TOKEN
 
 原始文件采用同目录临时文件原子落盘；重新引用已有原文时核对 SHA-256，缺失或损坏即令批次失败，不默默覆盖证据。
 
-运行 `python -m unittest discover -v` 验证核心归并、时间游标、CNNVD XML/ZIP、CISA 目录移除、来源字段保留和 CLI 查询。测试样本属于合成 fixture，不代表 CNNVD 官网实际数据包。
+运行 `python -m unittest discover -v` 验证核心归并、时间游标、CNNVD XML/ZIP、API 登录与批量限流、CISA 目录移除、来源字段保留和 CLI 查询。测试样本属于合成 fixture，不代表 CNNVD 官网实际数据包。
 
 ## 备份与恢复
 
@@ -120,5 +140,5 @@ U 盘小样本演练：`F:` 是独立 USB 设备（物理磁盘 1）。仅将 `E
 
 CNNVD 真实详情 XML `CNNVD-2026-27436866.xml` 先通过用户提供的官网有效期内签名链接取得，又通过 Selenium 辅助登录（人工完成滑块）从官网重新下载，两次 SHA-256 均为 `db9b7e208216c21df0b83745e024e83982794d54910276eedc4d703cb1f5184b`。在 `E:\VulnAggregatorAcceptance\cnnvd-official.db` 首次导入 1 条、0 隔离，重放为 `observed` 而非新增修订，可由 `CVE-2026-142748` 查询；这只是**单条真实详情样本**，不代表全量包验收。文件保存在忽略目录 `data/`，不提交官方原文或临时签名 URL。
 
-2026-12-28 使用本人账号完成一次真实端到端验证：脚本打开 Chrome 提交登录表单，`--auto-slider` 第 1 次拖动后任务未完成，页面刷新后第 2 次通过；登录成功后下载详情 ID `800238065`，得到 1 条记录和与上文相同的 SHA-256（`CNNVD-2026-27436866` / `CVE-2026-142748`）。验证日志和输出文件未包含账号密码或登录令牌，输出位于忽略目录 `data/cnnvd-account-test-20261228.xml`。当天 `python -m unittest discover -v` 通过 64 项。此记录只验证单条详情下载与本地滑块辅助，不代表 CNNVD 批量或全量包验收。
+2026-12-28 使用本人账号完成一次真实端到端验证：脚本打开 Chrome 提交登录表单，`--auto-slider` 第 1 次拖动后任务未完成，页面刷新后第 2 次通过；登录成功后下载详情 ID `800238065`，得到 1 条记录和与上文相同的 SHA-256（`CNNVD-2026-27436866` / `CVE-2026-142748`）。验证日志和输出文件未包含账号密码或登录令牌，输出位于忽略目录 `data/cnnvd-account-test-20261228.xml`。当天 `python -m unittest discover -v` 通过 72 项。此记录只验证单条详情下载与本地滑块辅助，不代表 CNNVD 批量或全量包验收。
 

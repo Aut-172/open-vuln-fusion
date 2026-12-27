@@ -15,7 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 slider = ["numpy>=1.24", "opencv-python-headless>=4.8"]
-browser = ["selenium>=4.31", "numpy>=1.24", "opencv-python-headless>=4.8"]
+browser = ["selenium>=4.31", "numpy>=1.24", "opencv-python-headless>=4.8", "cryptography>=42"]
 
 [project.scripts]
 vuln-aggregator = "vuln_aggregator.cli:main"
