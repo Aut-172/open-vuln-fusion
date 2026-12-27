@@ -7,7 +7,7 @@
 ## 技术与结构
 
 - Python 3.11+，SQLite（WAL、外键与索引），`httpx` 请求公开接口，`pydantic` 校验来源信封；标准库 HTTP 服务提供 JSON API。
-- `src/vuln_aggregator/connectors/`：五个独立来源连接器；`schema.py`：标识提取与规范化；`db.py`：持久化、原始文件和修订；`matching.py`：硬关联、软候选、拆分与聚合视图；`service.py`：导入及同步；`scheduler.py`：定时任务；`cli.py`、`api.py`：对外入口。
+- `src/vuln_aggregator/connectors/`：五个独立来源连接器；`schema.py`：标识提取与规范化；`db.py`：持久化、原始文件和修订；`matching.py`：硬关联、软候选、拆分与聚合视图；`service.py`：导入及同步；`scheduler.py`：持久化调度检查点；`backup.py`：可校验的跨盘备份与恢复；`cli.py`、`api.py`：对外入口。
 - `tests/`：隔离、游标、来源解析、归并与拆分、历史、溯源、API 等测试。`examples/demo.py`：不联网的**合成演示数据**，不是任何官方数据源的真实漏洞。
 
 ## 数据链路与归并边界
@@ -42,4 +42,4 @@ python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw serve --host
 
 ## 验证与交付
 
-运行 `python -m unittest discover -q`。仓库只提交源码、测试、演示脚本和文档；`data/`、`raw/`、`.env` 被忽略。公开 API 无需账号，但有速率限制；可选的 `GITHUB_TOKEN`、`NVD_API_KEY` 不应提交。联网同步和本地验收范围、CNNVD 待接入条件、数据恢复注意事项详见 `README.md`。
+运行 `python -m unittest discover -q`。仓库只提交源码、测试、演示脚本和文档；`data/`、`raw/`、`.env` 被忽略。公开 API 无需账号，但有速率限制；可选的 `GITHUB_TOKEN`、`NVD_API_KEY` 不应提交。新增的 `backup`、`verify-backup` 和 `restore` 命令支持在异盘建立可迁移副本并演练恢复；它们不能弥补缺失或无法读取的原始文件。联网同步和本地验收范围、CNNVD 待接入条件、数据恢复注意事项详见 `README.md`。
