@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS sync_cursors (
     cursor_value TEXT,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scheduler_checkpoints (
+    source TEXT PRIMARY KEY REFERENCES data_sources(name),
+    first_seen_at TEXT NOT NULL,
+    last_full_check_at TEXT
+);
 CREATE TABLE IF NOT EXISTS raw_artifacts (
     id TEXT PRIMARY KEY,
     source TEXT NOT NULL REFERENCES data_sources(name),
@@ -258,8 +263,8 @@ class Database:
                 return
             with self.connect() as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version > 3:
-                    raise RuntimeError(f"database schema version {version} is newer than supported version 3")
+                if version > 4:
+                    raise RuntimeError(f"database schema version {version} is newer than supported version 4")
                 connection.execute("PRAGMA journal_mode = WAL")
                 connection.executescript(SCHEMA)
                 if version < 2:
@@ -270,7 +275,7 @@ class Database:
                         "ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url",
                         (name, display_name, base_url),
                     )
-                connection.execute("PRAGMA user_version = 3")
+                connection.execute("PRAGMA user_version = 4")
             self._initialized = True
 
     @staticmethod

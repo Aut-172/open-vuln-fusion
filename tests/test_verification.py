@@ -198,7 +198,7 @@ class VerificationTests(unittest.TestCase):
             upgraded = Database(path, Path(directory) / "raw")
             upgraded.initialize()
             with upgraded.connect() as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertIsNotNone(connection.execute(
                     "SELECT name FROM sqlite_master WHERE name='candidate_generation_skips'"
                 ).fetchone())
@@ -275,7 +275,7 @@ class VerificationTests(unittest.TestCase):
             ingest_record(upgraded, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
             self.assertEqual(len(upgraded.revisions("osv", "OSV-2026-4")), 3)
             with upgraded.connect() as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
                 self.assertEqual(list(connection.execute("PRAGMA foreign_key_check")), [])
                 self.assertEqual(connection.execute("SELECT count(*) FROM text_assertions").fetchone()[0], 3)
 
@@ -329,6 +329,40 @@ class VerificationTests(unittest.TestCase):
         calls.clear()
         run_weekly_check(None, state, later, sync)
         self.assertEqual(calls, [("osv", True)])
+
+    def test_weekly_checkpoint_survives_restart_and_failure(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "db.sqlite"
+            db = Database(path, Path(directory) / "raw")
+            start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+            later = datetime(2026, 12, 9, tzinfo=timezone.utc)
+            state = ScheduleState.from_database(db)
+            self.assertEqual(run_weekly_check(db, state, start, lambda *_args, **_kwargs: self.fail("too early")), [])
+            state = ScheduleState.from_database(Database(path, Path(directory) / "raw"))
+            self.assertEqual(state.last_full_check["osv"], start)
+            calls = []
+            def sync(_db, source, full=False):
+                calls.append(source)
+                return {"status": "failed" if source == "osv" else "succeeded"}
+            run_weekly_check(db, state, later, sync)
+            self.assertEqual(calls, ["nvd", "osv", "github"])
+            state = ScheduleState.from_database(db)
+            self.assertEqual(state.last_full_check["osv"], start)
+            self.assertEqual(state.last_full_check["nvd"], later)
+            calls.clear()
+            run_weekly_check(db, state, later, sync)
+            self.assertEqual(calls, ["osv"])
+
+    def test_scheduler_restores_last_successful_sync(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            run_id = db.start_sync("nvd")
+            db.finish_sync(run_id, True)
+            failed_id = db.start_sync("osv")
+            db.finish_sync(failed_id, False)
+            state = ScheduleState.from_database(db)
+            self.assertIn("nvd", state.last_run)
+            self.assertNotIn("osv", state.last_run)
 
     def test_read_only_api_serves_resolved_provenance(self) -> None:
         with TemporaryDirectory() as directory:
