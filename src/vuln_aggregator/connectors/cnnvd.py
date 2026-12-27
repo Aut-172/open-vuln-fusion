@@ -45,7 +45,7 @@ class CnnvdConnector(Connector):
             raise CnnvdMappingRequired("no cnnvd_items elements in official XML document")
         for item in items:
             record_id = _text(item, "cnnvd_id")
-            if not record_id or not re.fullmatch(r"CNNVD-\d{4}(?:\d{2})?-\d{4,8}", record_id, re.I):
+            if not record_id or not re.fullmatch(r"CNNVD-\d{4}(?:\d{2})?-\d{1,8}", record_id, re.I):
                 raise ValueError("CNNVD item is missing a valid cnnvd_id")
             payload: dict = {"cnnvd_id": record_id, "_document": dict(root.attrib)}
             for tag, key in (("cve_id", "cve_id"), ("name", "title"),

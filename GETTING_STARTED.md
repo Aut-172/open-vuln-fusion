@@ -67,20 +67,22 @@ python -m vuln_aggregator --db data/live.db --raw-dir data/live-raw status
 
 同一个数据库可依次运行 `sync --source nvd`、`sync --source github`、`sync --source osv`；**不要并发运行多个同步进程**。首次 OSV 使用官方全量 ZIP，可能需要数 GB 下载及更多解压、数据库空间；NVD/GitHub 首次遍历也可能很久，空间不足不要启动全量作业。按实际空间选用数据盘，长时间网络同步前先阅读 [README 数据同步](README.md#数据同步)。GitHub 的 `GITHUB_TOKEN` 和 NVD 的 `NVD_API_KEY` 可选，不能提交到 Git。任何来源的批次失败不代表游标已推进；用 `status` 核查。
 
-**CNNVD：官方年度整包（默认路线，Windows PowerShell）**。先确认本人账号能正常访问官网，并已获得平台整包下载权限。设置登录凭据后运行：
+**CNNVD：官方年度整包（默认路线，Windows PowerShell）**。先确认本人账号能正常访问官网并登录。设置登录凭据后运行：
 
 ```powershell
 $env:CNNVD_EMAIL = 'your-email@example.com'
 $env:CNNVD_PASSWORD = Read-Host -MaskInput 'CNNVD 密码'
 python -m vuln_aggregator cnnvd-package --list
 python -m vuln_aggregator cnnvd-package
+python -m vuln_aggregator cnnvd-package --years 2020-2024
+python -m vuln_aggregator cnnvd-package --years all
 Remove-Item Env:CNNVD_PASSWORD
 Remove-Item Env:CNNVD_EMAIL
 ```
 
-该命令默认选择**所有年度包**（当前列表为 1998–2026 年共 29 个，合计约 170 MB，按年份从新到旧）并保存到 `data/cnnvd-packages`；月度/日增量包不混入默认下载，避免与年度包重复。可用 `--year 2026` 限制年份、`--refresh` 替换已有同名包、`--out-dir` 改目录。脚本默认无浏览器窗口地调用 API 登录并在本机求解滑块；只有自动尝试失败或缺少凭据时才会打开可见 Chrome，`--no-manual-fallback` 可禁用该窗口回退。每次最多 64 个包、合计最多 1 GiB，默认间隔 1 秒、单线程，下载后核对平台声明的大小并用原子替换落盘。
+该命令默认选择**当年年度整包**（当前为 2026，含 PAV，约 392 MB）并保存到 `data/cnnvd-packages`；月度/日增量包不混入默认下载。`--years` 支持 `all`、单年、`2020-2024` 范围或逗号列表；当前全部 29 个年度包合计约 4.2 GB。`--year` 也可重复使用；`--refresh` 替换已有同名包，`--out-dir` 改目录。登录后的目录接口返回账号可下载的**含 PAV** 包；匿名目录是不含 PAV 的另一组，不能用其中的 `packageId`/文件名代替。脚本默认无浏览器窗口地调用 API 登录并在本机求解滑块；只有自动尝试失败或缺少凭据时才会打开可见 Chrome，`--no-manual-fallback` 可禁用该窗口回退。每次最多 64 个包、合计最多 8 GiB，默认间隔 1 秒、单线程，下载后核对平台声明的大小并用原子替换落盘。
 
-如果平台返回 `code=5101`、`下载权限不足` 或类似权限错误，说明该账号尚未获得整包下载权限或权限尚未生效；本项目不会绕过该限制。2026-12-28 本机验证中列表可读、权限接口返回 `xmlDownloadEnabled=true`，但整包下载接口仍返回 `下载权限不足`，因此真实整包下载尚未完成验收。月度/日增量包的下载功能尚未作为默认目标开放。
+2026-12-28 已用真实账号成功下载 1998 年度含 PAV 包（358,949 字节），包内 690 个 XML（包括三位序号的历史编号）全部导入临时库；登录态目录中的“当天”含 PAV 包也已验证 API 与文件下载可用。
 
 **CNNVD：单条详情 XML**。先确认本人账号能正常访问官网，并从官网详情页 URL 中找 `vulId`，例如 `800238065`：
 
@@ -97,7 +99,7 @@ python -m vuln_aggregator --db data/live.db --raw-dir data/live-raw ingest-file 
 python -m vuln_aggregator --db data/live.db --raw-dir data/live-raw show CVE-2026-142748
 ```
 
-`CVE-2026-142748` 只对应上述实测样本；其他详情请用 XML 内的实际 CVE/CNNVD 标识查询。重复下载应换一个**尚不存在的** `--out` 文件名；脚本不覆盖已有文件。没有 GUI、Selenium 或账号时，用户可在官网合法下载 XML/ZIP/TAR.GZ 后运行 `ingest-file --source cnnvd --file <路径>`；整包也可设置 `CNNVD_XML_PATH` 后运行 `sync --source cnnvd`。`.tar.gz` 现在可直接导入，无需先解压。本项目已验证单条及两条批量详情 XML，**尚未完成真实整包下载/导入验收**。
+`CVE-2026-142748` 只对应上述实测样本；其他详情请用 XML 内的实际 CVE/CNNVD 标识查询。重复下载应换一个**尚不存在的** `--out` 文件名；脚本不覆盖已有文件。没有 GUI、Selenium 或账号时，用户可在官网合法下载 XML/ZIP/TAR.GZ 后运行 `ingest-file --source cnnvd --file <路径>`；整包也可设置 `CNNVD_XML_PATH` 后运行 `sync --source cnnvd`。`.tar.gz` 现在可直接导入，无需先解压。本项目已验证单条及两条批量详情 XML，也已完成官方 1998 年度含 PAV 整包的真实下载和 690 条 XML 入库验证。
 
 对于少量明确指定的详情 ID，可使用一次 API 登录串行批量下载：
 
@@ -126,7 +128,7 @@ python -m vuln_aggregator --db data/recovered.db --raw-dir data/recovered-raw re
 - `ChromeDriver` 与 Chrome 版本不匹配：人工回退才需要 Chrome；脚本让 Selenium Manager 忽略 PATH 中的旧驱动，首次获取匹配驱动仍需网络；检查 Chrome 安装、网络和权限。
 - CNNVD 自动登录失败但可见窗口未出现：检查图形桌面、Chrome 与网站可达性；也可显式加 `--manual`；必要时提高浏览器脚本的 `--timeout`。官网改版可能需要更新 CSS 选择器。
 - 自动滑块连续失败：脚本会按配置在自动尝试耗尽后打开可见 Chrome 供人工完成；可用 `--no-manual-fallback` 禁止该行为。先确认已安装 `.[browser]` 与 Chrome。
-- `cnnvd-package` 返回 `下载权限不足`：列表可读不等于账号拥有整包下载权限，且详情 XML 能下载也不能替代整包权限。检查账号实名/下载权限或联系平台；本项目不绕过服务端权限。
+- `cnnvd-package` 返回 `下载权限不足`：检查是否用了登录态目录里的包；匿名目录与登录态目录返回的是不同包组，`packageId`/文件名不能混用。命令现在会先登录再读取认证目录；若仍失败，再检查账号的整包下载权限或联系平台，不绕过服务端权限。
 - `cnnvd-batch` 登录失败或提示缺少依赖：确认 `--email`/`CNNVD_EMAIL`、`CNNVD_PASSWORD` 和 `.[browser]`；已有 `CNNVD_TOKEN` 过期时先清除该环境变量再让命令重新登录。
 - CNNVD 返回 `Access denied`、`code=5101`/`5000`：检查账号状态、滑块是否成功、网站权限或服务状态；不应绕过网站控制。可使用官网正常提供的 XML/ZIP/TAR.GZ 离线导入。
 - XML 导入被隔离：先核对是否下载了官方 XML、格式是否符合当前解析器，并查看 `status`；保留原文件排查，不把合成 fixture 当真实数据。

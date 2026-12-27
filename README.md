@@ -46,25 +46,26 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw schedule --poll-secon
 
 ```powershell
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source cnnvd --file C:\data\cnnvd.xml
-$env:CNNVD_XML_PATH = "C:\data\vuln_2026_without_pav_u1.tar.gz"
+$env:CNNVD_XML_PATH = "C:\data\vuln_2026_with_pav_u2.tar.gz"
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw sync --source cnnvd
 ```
 
 #### 官方整包（默认路线）
 
-默认使用官方年度数据包获取完整数据；它需要账号登录和平台整包下载权限。命令默认选择**所有年度包**（当前列表为 29 个，约 170 MB），不把月度/日增量混入（它们是增量数据，同时下载会重复），按年份从新到旧保存到 `data/cnnvd-packages`：
+默认使用官方年度数据包获取完整数据；它需要账号登录。命令默认选择**当年年度整包**（当前 2026，含 PAV，约 392 MB），不混入月度/日增量（它们是增量数据），保存到 `data/cnnvd-packages`。平台列表顺序当前为：当天、当月、2026 逐月、2026 整包、2025 整包、以此类推。
 
 ```powershell
 python -m vuln_aggregator cnnvd-package
 python -m vuln_aggregator cnnvd-package --list
-python -m vuln_aggregator cnnvd-package --year 2026 --refresh
+python -m vuln_aggregator cnnvd-package --years 2020-2024
+python -m vuln_aggregator cnnvd-package --years all
 ```
 
-- `--list` 只列出选中的年度包、大小和合计字节数，不需要登录。
-- `--year` 可重复；不指定时下载官方列表中的全部年度包。`--out-dir` 可改目录；`--refresh` 会原子替换已有同名包，否则跳过。
-- 每次最多 64 个包、合计最多 1 GiB；默认测试间隔 1 秒、单线程。文件先写临时文件，核对平台声明的包大小后原子落盘。
+- 不指定年份时取当前年份（2026）年度整包；`--years` 支持 `all`、单年、范围（`2020-2024`）或逗号列表；`--year` 也可重复使用。`--out-dir` 可改目录；`--refresh` 会原子替换已有同名包，否则跳过。
+- 登录后的目录接口当前返回账号可下载的**含 PAV** 包（42 个）；匿名目录是另一组不含 PAV 的包，二者的 `packageId`/文件名不同，不能混用。因此 `--list` 和下载都会先登录，再读取认证目录。
+- 全部 29 个含 PAV 年度包合计约 4.2 GB。每次最多 64 个包、合计最多 8 GiB；默认间隔 1 秒、单线程。文件先写临时文件，核对平台声明的包大小后原子落盘。
 - 默认无可见浏览器地通过 API 登录；只有滑块自动尝试失败（或缺少可用凭据）时才打开可见 Chrome 供本人完成，`--no-manual-fallback` 可禁止窗口回退。
-- 2026-12-28 的自动化验收中，包列表可读，权限接口返回 `xmlDownloadEnabled=true`，但整包下载接口随后仍返回 `code=5101, message=下载权限不足`，因此本机尚未完成整包真实下载验收。命令会明确失败，不绕过账号权限。平台下载页当前列出 42 个包（1998–2026 年度包及 2026 月度/日增量包，`.tar.gz`）。
+- 2026-12-28 已用真实账号成功下载 1998 年度含 PAV 包（358,949 字节）；包内 690 个 XML（含三位序号的历史编号）已通过本解析器全部导入临时库。平台当前列表中的 `9bbcdf...` 是“当天”含 PAV 包（596,586 字节），也已验证 API 200 和下载文件可用。
 - 下载后的 `.tar.gz` 可直接作为 `CNNVD_XML_PATH` 或 `ingest-file --source cnnvd` 输入，不需要先解压。
 
 #### 登录方式与单条详情 XML
@@ -108,7 +109,7 @@ python -m vuln_aggregator cnnvd-batch --ids-file ids.txt --out-dir data/cnnvd-ba
 - 认证/权限错误立即停止；其他单条错误记录后继续，但连续 3 条失败会停止，未尝试的 ID 在结果中列出。
 - 自动/人工登录需要 `.[browser]` 中的 OpenCV/NumPy/cryptography；人工回退还需要同一依赖里的 Selenium 和 Chrome。`--email`/`CNNVD_EMAIL` 与 `CNNVD_PASSWORD` 不写入日志或输出文件。不要把批量模式用于枚举或镜像整库。
 
-2026-12-28 用真实账号验证：`cnnvd-batch` 一次登录成功下载 `800238065` 与 `800161229` 两条官方详情 XML；再次运行同一文件时两条均跳过且不再登录。当天 `python -m unittest discover -v` 通过 79 项。
+2026-12-28 用真实账号验证：`cnnvd-batch` 一次登录成功下载 `800238065` 与 `800161229` 两条官方详情 XML；再次运行同一文件时两条均跳过且不再登录。当天 `python -m unittest discover -v` 通过 81 项。
 
 ## 数据与一致性
 
@@ -156,7 +157,9 @@ U 盘小样本演练：`F:` 是独立 USB 设备（物理磁盘 1）。仅将 `E
 
 CNNVD 真实详情 XML `CNNVD-2026-27436866.xml` 先通过用户提供的官网有效期内签名链接取得，又通过 Selenium 辅助登录（人工完成滑块）从官网重新下载，两次 SHA-256 均为 `db9b7e208216c21df0b83745e024e83982794d54910276eedc4d703cb1f5184b`。在 `E:\VulnAggregatorAcceptance\cnnvd-official.db` 首次导入 1 条、0 隔离，重放为 `observed` 而非新增修订，可由 `CVE-2026-142748` 查询；这只是**单条真实详情样本**，不代表全量包验收。文件保存在忽略目录 `data/`，不提交官方原文或临时签名 URL。
 
-2026-12-28 使用本人账号完成一次真实端到端验证：脚本打开 Chrome 提交登录表单，`--auto-slider` 第 1 次拖动后任务未完成，页面刷新后第 2 次通过；登录成功后下载详情 ID `800238065`，得到 1 条记录和与上文相同的 SHA-256（`CNNVD-2026-27436866` / `CVE-2026-142748`）。验证日志和输出文件未包含账号密码或登录令牌，输出位于忽略目录 `data/cnnvd-account-test-20261228.xml`。当天 `python -m unittest discover -v` 通过 79 项。此记录只验证单条详情下载与本地滑块辅助，不代表 CNNVD 批量或全量包验收。
+2026-12-28 使用本人账号完成一次真实端到端验证：脚本打开 Chrome 提交登录表单，`--auto-slider` 第 1 次拖动后任务未完成，页面刷新后第 2 次通过；登录成功后下载详情 ID `800238065`，得到 1 条记录和与上文相同的 SHA-256（`CNNVD-2026-27436866` / `CVE-2026-142748`）。验证日志和输出文件未包含账号密码或登录令牌，输出位于忽略目录 `data/cnnvd-account-test-20261228.xml`。当天 `python -m unittest discover -v` 通过 81 项。此记录只验证单条详情下载与本地滑块辅助，不代表 CNNVD 批量或全量包验收。
 
-同日还验证了默认的无头 API 登录路径：`examples/cnnvd_browser.py ... --no-manual-fallback` 在不打开可见浏览器的情况下登录并下载同一 vulId 成功。平台此时对 `800238065` 返回“增强版”XML（SHA-256 `3385eea81516e0225fe28af95d9fff2cddc7fda4fd221b6cddb1ea90a4a2fed2`），与早期“标准版”`db9b...` 字节不同，但 CNNVD/CVE 标识一致。官方年度包列表可读；真实整包下载仍受平台返回的 `下载权限不足` 限制。
+同日还验证了默认的无头 API 登录路径：`examples/cnnvd_browser.py ... --no-manual-fallback` 在不打开可见浏览器的情况下登录并下载同一 vulId 成功。平台此时对 `800238065` 返回“增强版”XML（SHA-256 `3385eea81516e0225fe28af95d9fff2cddc7fda4fd221b6cddb1ea90a4a2fed2`），与早期“标准版”`db9b...` 字节不同，但 CNNVD/CVE 标识一致。
+
+同日验证了登录态官方整包下载：`cnnvd-package` 先登录，再读取当前账号可下载的含 PAV 包目录，成功下载 1998 年度含 PAV 包（358,949 字节），包内 690 个 XML 全部通过解析器入库临时库；这也验证了历史三位序号 CNNVD 编号的兼容修正。登录态列表中的 `9bbcdf...`（当天含 PAV 包，596,586 字节）也已完成 API 与文件下载验证。
 

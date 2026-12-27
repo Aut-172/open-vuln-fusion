@@ -13,12 +13,13 @@ from vuln_aggregator.cnnvd_download import APP_ID, CnnvdAuthError
 from vuln_aggregator.cnnvd_packages import (
     _download_package,
     list_cnnvd_packages,
+    parse_year_selection,
     select_yearly_packages,
 )
 
 
 class CnnvdPackageTests(unittest.TestCase):
-    def test_default_selects_all_yearly_packages_and_prefers_latest_duplicate(self) -> None:
+    def test_default_selects_latest_yearly_package(self) -> None:
         packages = [
             {"id": "1" * 32, "frequencyType": "yearly", "year": 2025,
              "packageName": "vuln_2025_without_pav_u1.tar.gz", "packageSize": 10,
@@ -35,12 +36,23 @@ class CnnvdPackageTests(unittest.TestCase):
              "packageName": "vuln_20261224_without_pav_u1.tar.gz", "packageSize": 1},
         ]
         selected = select_yearly_packages(packages)
-        self.assertEqual([package["year"] for package in selected], [2026, 2025])
+        self.assertEqual([package["year"] for package in selected], [2026])
         self.assertEqual(selected[0]["packageName"],
                          "vuln_2026_newer_without_pav_u1.tar.gz")
         self.assertEqual([package["year"] for package in select_yearly_packages(packages, [2025])], [2025])
+        self.assertEqual([package["year"] for package in select_yearly_packages(packages, all_years=True)],
+                         [2026, 2025])
         with self.assertRaisesRegex(ValueError, "no yearly CNNVD package"):
             select_yearly_packages(packages, [1999])
+
+    def test_year_selection_parser_accepts_all_ranges_and_lists(self) -> None:
+        self.assertEqual(parse_year_selection("all"), (True, []))
+        self.assertEqual(parse_year_selection("2020-2022"), (False, [2020, 2021, 2022]))
+        self.assertEqual(parse_year_selection("2020,2022 2024"), (False, [2020, 2022, 2024]))
+        with self.assertRaisesRegex(ValueError, "invalid year"):
+            parse_year_selection("not-a-year")
+        with self.assertRaisesRegex(ValueError, "invalid year range"):
+            parse_year_selection("2024-2020")
 
     def test_package_list_signs_and_reads_all_pages(self) -> None:
         def respond(request: httpx.Request) -> httpx.Response:
@@ -49,6 +61,7 @@ class CnnvdPackageTests(unittest.TestCase):
                 return httpx.Response(200, json={"code": 200, "data": "signature"})
             if request.url.path.endswith("/getXmlVulDownloadList"):
                 self.assertEqual(request.headers["X-Sign"], "signature")
+                self.assertEqual(request.headers["token"], "test-token")
                 page = json.loads(request.content)["page"]
                 return httpx.Response(200, json={
                     "code": 200,
@@ -59,7 +72,7 @@ class CnnvdPackageTests(unittest.TestCase):
 
         with httpx.Client(transport=httpx.MockTransport(respond)) as client, \
                 patch("vuln_aggregator.cnnvd_packages.LIST_PAGE_SIZE", 1):
-            packages = list_cnnvd_packages(client)
+            packages = list_cnnvd_packages(client, token="test-token")
         self.assertEqual(len(packages), 2)
         self.assertEqual([package["id"][0] for package in packages], ["1", "2"])
 

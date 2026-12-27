@@ -32,7 +32,7 @@ python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw serve --host
 
 在另一个终端访问 `http://127.0.0.1:8000/health`、`http://127.0.0.1:8000/vulnerabilities/CVE-2099-12345` 和 `http://127.0.0.1:8000/records/osv/OSV-2099-demo/revisions`。演示库含四个硬关联来源、两版 OSV 历史和一个只生成软候选的同包名记录；重复运行脚本不会增加 OSV 修订。服务只应在本机可信环境运行，默认无认证，不得直接暴露公网。
 
-可用 `python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw ingest-file --source cnnvd --file tests/cnnvd_fixture.xml` 展示 XML 解析；此文件是**合成测试样本**。另有官网真实详情 XML 单条及批量详情下载验收，详见 `README.md`；官方整包功能已接入，真实整包下载仍受账号平台权限和平台服务端校验限制，不代表已完成整包验收。
+可用 `python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw ingest-file --source cnnvd --file tests/cnnvd_fixture.xml` 展示 XML 解析；此文件是**合成测试样本**。另有官网真实详情 XML 单条和批量下载、以及官方年度整包下载/入库验收，详见 `README.md`。
 
 ## 录制 PPT 演示视频建议
 
@@ -40,7 +40,7 @@ python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw serve --host
 2. 运行 `examples/demo.py`，指出 `synthetic: true`、四源列表、`osv_revisions: 2` 和 `soft_candidates: 1`。
 3. 运行 `show`，展开 `sources` 中的来源字段、`revision_id`、`raw_path`、`raw_sha256`；用 REST 修订接口展示两个历史版本。
 4. 如果在原开发机录制，可再展示 `E:\VulnAggregatorAcceptance\full.db` 的 `status` 和 `CVE-2021-44228` 四源视图，明确它是**有限真实数据验收**，不是全源全量。不要把本地数据库、官方大 ZIP 或无法读取的 GitHub 原文上传到 Git 仓库。
-5. 结尾说明边界：CNNVD 已有单条真实详情 XML、两条显式 ID 批量下载及官方包列表验收；默认先无头 API 登录并在自动滑块失败时回退人工，官方整包下载已实现但本机真实下载仍被平台返回的 `下载权限不足` 拒绝，全量包未验收；OSV、NVD、GitHub 没有完成全量；E 盘 GitHub 样本中两份原始文件因本机安全软件拦截未完成原文验收，这是环境/验收限制，不是已证实的代码缺陷。U 盘已完成小样本独立设备恢复演练，但百万级容灾未验收。具体数量与备份说明见 `README.md`。
+5. 结尾说明边界：CNNVD 已有单条真实详情 XML、两条显式 ID 批量下载及官方 1998 年度含 PAV 整包真实下载/690 条 XML 入库验收；默认先无头 API 登录并在自动滑块失败时回退人工。`cnnvd-package` 默认取当年年度整包，`--years all` 可覆盖全部年度，登录态目录使用含 PAV 包；历史三位序号 CNNVD 编号已兼容。全量 2026 年度包未在本机完整下载；OSV、NVD、GitHub 没有完成全量；E 盘 GitHub 样本中两份原始文件因本机安全软件拦截未完成原文验收，这是环境/验收限制，不是已证实的代码缺陷。U 盘已完成小样本独立设备恢复演练，但百万级容灾未验收。具体数量与备份说明见 `README.md`。
 
 ## 验证与交付
 

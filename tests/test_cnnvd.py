@@ -106,6 +106,12 @@ class CnnvdXmlTests(unittest.TestCase):
             record, = parse_file_records("cnnvd", path)
             self.assertEqual(record.envelope.payload["cnnvd_id"], "CNNVD-202509-2288")
 
+    def test_legacy_short_cnnvd_sequence_is_accepted(self) -> None:
+        raw = FIXTURE.read_text(encoding="utf-8").replace(
+            "CNNVD-202509-2288", "CNNVD-199901-001")
+        record, = CnnvdConnector().records_from_xml(raw.encode("utf-8"))
+        self.assertEqual(record.envelope.record_id, "CNNVD-199901-001")
+
     def test_document_publication_date_does_not_create_revision(self) -> None:
         with TemporaryDirectory() as directory:
             db = Database(Path(directory) / "data.db", Path(directory) / "raw")

@@ -82,9 +82,11 @@ def build_parser() -> argparse.ArgumentParser:
     cnnvd_package.add_argument("--out-dir", default="data/cnnvd-packages",
                                help="destination directory (default: data/cnnvd-packages)")
     cnnvd_package.add_argument("--year", action="append", type=int,
-                               help="yearly package year; may be repeated; default: every year")
+                               help="explicit yearly package year; may be repeated")
+    cnnvd_package.add_argument("--years",
+                               help="yearly selection: all, 2026, 2020-2025, or comma list; default: current-year annual")
     cnnvd_package.add_argument("--list", action="store_true",
-                               help="list the selected official packages and exit")
+                               help="list the selected official packages using the authenticated account and exit")
     cnnvd_package.add_argument("--refresh", action="store_true",
                                help="replace package files that already exist")
     cnnvd_package.add_argument("--email", help="CNNVD login email; defaults to CNNVD_EMAIL")
@@ -120,30 +122,56 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.command == "cnnvd-package":
+        import httpx
+        from .cnnvd_auth import browser_headers, login_with_fallback
         from .cnnvd_packages import (download_packages, list_cnnvd_packages,
-                                     select_yearly_packages)
+                                     parse_year_selection, select_yearly_packages)
         if args.manual_timeout < 1:
             parser.error("--manual-timeout must be positive")
-        selected = select_yearly_packages(list_cnnvd_packages(), args.year)
-        if args.list:
-            print(json.dumps({
-                "packages": selected,
-                "count": len(selected),
-                "total_bytes": sum(int(package.get("packageSize") or 0)
-                                   for package in selected),
-            }, ensure_ascii=False, indent=2))
+        all_years, selected_years = parse_year_selection(args.years)
+        explicit_years = set(args.year or []) | set(selected_years)
+        if all_years and explicit_years:
+            parser.error("--years all cannot be combined with --year or explicit --years values")
+        with httpx.Client(
+            timeout=httpx.Timeout(300, connect=30),
+            follow_redirects=True,
+            headers=browser_headers("/frontend/dataDownLoad"),
+        ) as client:
+            token = login_with_fallback(
+                client,
+                email=args.email,
+                manual_fallback=not args.no_manual_fallback,
+                manual_timeout=args.manual_timeout,
+            )
+            yearly = list_cnnvd_packages(client, token=token)
+            if all_years:
+                selected = select_yearly_packages(yearly, all_years=True)
+            elif explicit_years:
+                selected = select_yearly_packages(yearly, sorted(explicit_years))
+            else:
+                from datetime import date
+                selected = select_yearly_packages(yearly, [date.today().year])
+            if args.list:
+                print(json.dumps({
+                    "packages": selected,
+                    "count": len(selected),
+                    "total_bytes": sum(int(package.get("packageSize") or 0)
+                                       for package in selected),
+                }, ensure_ascii=False, indent=2))
+                return 0
+            result = download_packages(
+                selected,
+                args.out_dir,
+                email=args.email,
+                token=token,
+                refresh=args.refresh,
+                delay=args.delay,
+                manual_fallback=not args.no_manual_fallback,
+                manual_timeout=args.manual_timeout,
+                client=client,
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        result = download_packages(
-            selected,
-            args.out_dir,
-            email=args.email,
-            refresh=args.refresh,
-            delay=args.delay,
-            manual_fallback=not args.no_manual_fallback,
-            manual_timeout=args.manual_timeout,
-        )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
     if args.command in ("backup", "verify-backup", "restore"):
         from .backup import create_backup, restore_backup, verify_backup
         if args.command == "verify-backup":

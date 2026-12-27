@@ -21,7 +21,7 @@ PACKAGE_DOWNLOAD_PATH = "/cnnvdweb/homePage/downloadXmlVulPackage"
 LIST_PAGE_SIZE = 100
 MAX_LIST_PAGES = 20
 MAX_PACKAGES_PER_RUN = 64
-MAX_TOTAL_PACKAGE_BYTES = 1024 * 1024 * 1024
+MAX_TOTAL_PACKAGE_BYTES = 8 * 1024 * 1024 * 1024
 DEFAULT_PACKAGE_DELAY_SECONDS = 1.0
 MIN_PACKAGE_DELAY_SECONDS = 0.5
 MAX_CONSECUTIVE_FAILURES = 3
@@ -78,8 +78,9 @@ def _signed_post(client: httpx.Client, path: str, payload: dict,
     return _json_object(response, "package list")
 
 
-def list_cnnvd_packages(client: httpx.Client | None = None) -> list[dict]:
-    """Return all package metadata shown on the official data-download page."""
+def list_cnnvd_packages(client: httpx.Client | None = None,
+                        token: str | None = None) -> list[dict]:
+    """Return packages for the signed-in account (or the public set if anonymous)."""
     owns_client = client is None
     if owns_client:
         client = httpx.Client(timeout=60, follow_redirects=False)
@@ -87,7 +88,8 @@ def list_cnnvd_packages(client: httpx.Client | None = None) -> list[dict]:
         packages: list[dict] = []
         for page in range(1, MAX_LIST_PAGES + 1):
             result = _signed_post(client, PACKAGE_LIST_PATH,
-                                  {"page": page, "pageSize": LIST_PAGE_SIZE})
+                                  {"page": page, "pageSize": LIST_PAGE_SIZE},
+                                  token=token)
             data = _success_data(result, "package list")
             if not isinstance(data, dict):
                 raise RuntimeError("CNNVD package list response has an unexpected shape")
@@ -123,13 +125,18 @@ def _package_year(package: dict) -> int | None:
     return None
 
 
-def select_yearly_packages(packages: list[dict], years: list[int] | None = None) -> list[dict]:
-    """Select annual packages (the default complete-data route), newest year first.
+def select_yearly_packages(packages: list[dict], years: list[int] | None = None,
+                           all_years: bool = False) -> list[dict]:
+    """Select annual packages, newest year first.
 
-    Monthly and daily packages are increments and are intentionally excluded
-    by default. If several annual packages exist for one year, the one with
+    The default is the latest available annual package (currently the current
+    year). ``all_years`` selects every annual package; ``years`` restricts to
+    explicit years. Monthly and daily packages are increments and are not
+    selected here. If several annual packages exist for one year, the one with
     the latest updateTime wins.
     """
+    if all_years and years:
+        raise ValueError("cannot combine all_years with explicit years")
     annual: dict[int, dict] = {}
     for package in packages:
         if package.get("frequencyType") != "yearly":
@@ -142,18 +149,44 @@ def select_yearly_packages(packages: list[dict], years: list[int] | None = None)
             annual[year] = package
     if not annual:
         raise ValueError("CNNVD package list contains no yearly packages")
-    if years:
+    if all_years:
+        selected = [annual[year] for year in sorted(annual, reverse=True)]
+    elif years:
         requested = sorted(set(int(year) for year in years), reverse=True)
         missing = [str(year) for year in requested if year not in annual]
         if missing:
             raise ValueError(f"no yearly CNNVD package found for year(s): {', '.join(missing)}")
         selected = [annual[year] for year in requested]
     else:
-        selected = [annual[year] for year in sorted(annual, reverse=True)]
+        selected = [annual[max(annual)]]
     if len(selected) > MAX_PACKAGES_PER_RUN:
         raise ValueError(
             f"selected {len(selected)} packages, above the limit of {MAX_PACKAGES_PER_RUN}")
     return selected
+
+
+def parse_year_selection(value: str | None) -> tuple[bool, list[int]]:
+    """Parse ``all``, a year, a range, or a comma list of years."""
+    if value is None or not value.strip():
+        return False, []
+    text = value.strip().lower()
+    if text == "all":
+        return True, []
+    years: set[int] = set()
+    for token in re.split(r"[,\s]+", text):
+        if not token:
+            continue
+        match = re.fullmatch(r"(\d{4})(?:-(\d{4}))?", token)
+        if not match:
+            raise ValueError(f"invalid year selection: {token!r}")
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else start
+        if start > end:
+            raise ValueError(f"invalid year range: {token!r}")
+        years.update(range(start, end + 1))
+    if not years:
+        raise ValueError("year selection is empty")
+    return False, sorted(years)
 
 
 def _package_name(package: dict) -> str:
@@ -257,7 +290,8 @@ def download_packages(packages: list[dict], out_dir: str | Path,
                       refresh: bool = False,
                       delay: float = DEFAULT_PACKAGE_DELAY_SECONDS,
                       manual_fallback: bool = True,
-                      manual_timeout: int = 300) -> dict:
+                      manual_timeout: int = 300,
+                      client: httpx.Client | None = None) -> dict:
     """Download official package files selected by the caller.
 
     Existing package files are skipped unless ``refresh`` is true. A single
@@ -289,11 +323,13 @@ def download_packages(packages: list[dict], out_dir: str | Path,
     consecutive_failures = 0
     stopped_reason: str | None = None
     total_downloaded = 0
-    client = httpx.Client(
-        timeout=httpx.Timeout(300, connect=30),
-        follow_redirects=True,
-        headers={**browser_headers("/frontend/dataDownLoad")},
-    )
+    owns_client = client is None
+    if client is None:
+        client = httpx.Client(
+            timeout=httpx.Timeout(300, connect=30),
+            follow_redirects=True,
+            headers={**browser_headers("/frontend/dataDownLoad")},
+        )
     try:
         if needs_download and not token:
             token = login_with_fallback(
@@ -335,7 +371,8 @@ def download_packages(packages: list[dict], out_dir: str | Path,
                                 "status": "downloaded", **result})
             time.sleep(delay)
     finally:
-        client.close()
+        if owns_client:
+            client.close()
     not_attempted = [package.get("id") for package in packages[len(results):]]
     return {
         "out_dir": str(out_dir),
