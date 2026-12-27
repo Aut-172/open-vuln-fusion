@@ -50,7 +50,14 @@ $env:CNNVD_XML_PATH = "C:\data\cnnvd-package.zip"
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw sync --source cnnvd
 ```
 
-CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放。无账号包列表曾返回 `code=5000`；缺少签名时返回 `code=5111`，匿名访客签名请求返回 `code=5101`。官网登录需人工完成滑块验证，程序不绕过验证码；`CNNVD_PASSWORD` 不用于自动登录。用户正常登录后，可把当前会话的 `token` 从浏览器开发者工具的本站 Local Storage 放入**当前终端**的 `CNNVD_TOKEN`（不要粘贴到聊天、命令历史或 Git）：
+CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放。无账号包列表曾返回 `code=5000`；缺少签名时返回 `code=5111`，匿名访客签名请求返回 `code=5101`。最简便的辅助流程使用可见 Chrome 与 Selenium：脚本从 `CNNVD_PASSWORD` 读取密码（Windows 用户环境变量也支持），填写邮箱和密码并提交；使用者在新窗口手动完成滑块后，脚本从该临时会话下载指定详情 XML。仅使用独立临时浏览器配置，结束后清理；不破解验证码，也不打印或保存密码、令牌。运行前安装可选依赖 `python -m pip install -e ".[browser]"`：
+
+```powershell
+python examples/cnnvd_browser.py 800238065 --email your-email@example.com --out data/cnnvd-live.xml
+python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source cnnvd --file data/cnnvd-live.xml
+```
+
+也可由使用者正常登录后，把当前会话的 `token` 从浏览器开发者工具的本站 Local Storage 放入**当前终端**的 `CNNVD_TOKEN`（不要粘贴到聊天、命令历史或 Git），直接使用无浏览器的下载命令：
 
 ```powershell
 $env:CNNVD_TOKEN = Read-Host -MaskInput 'CNNVD 临时会话 token'
@@ -59,7 +66,7 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source 
 Remove-Item Env:CNNVD_TOKEN
 ```
 
-`cnnvd-fetch` 只请求指定详情页的官方 `createdXml`，使用官网访客签名接口和已有登录令牌，下载地址必须为 CNNVD 官方 HTTPS XML 路径；验证 XML 后原子发布到不存在的新文件。网站会话过期、权限不足或格式变动时明确失败，不爬取 HTML、不自动处理验证码，也不枚举全站。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
+两种方式都只请求指定详情页的官方 `createdXml`，使用官网访客签名接口和已有登录令牌，下载地址必须为 CNNVD 官方 HTTPS XML 路径；验证 XML 后原子发布到不存在的新文件。网站会话过期、权限不足或格式变动时明确失败，不爬取 HTML、不自动处理验证码，也不枚举全站。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
 
 ## 数据与一致性
 
@@ -85,6 +92,8 @@ python -m vuln_aggregator --db D:\Recovered\vulns.db --raw-dir D:\Recovered\raw 
 
 2026-12-14 使用 `E:\VulnAggregatorAcceptance\full.db` 与 `full-raw` 实测：在 `E:/Project/OpenSource/data/full-offvolume-backup-20261214` 建立可迁移备份，备份核验通过，包含 4983 份原文；从该备份恢复到 `E:\VulnAggregatorAcceptance\recovery-drill-20261214.db` 和 `recovery-drill-20261214-raw`，数据库 `integrity_check=ok`、无外键错误，4983 个原文路径均存在于恢复目录。这验证了软件备份和路径重定位。**但本机 C、E 分区同属物理磁盘 0**，仅跨盘符不构成设备故障容灾；要完成真正异盘验收，还需将新备份放到独立 USB/移动硬盘、另一台机器的受控共享目录或经授权的私有云存储，并在另一物理设备上核验与恢复。备份含漏洞原文，不应公开分享；可对外部设备启用系统磁盘加密，至少保留两代并定期恢复演练。
 
+U 盘小样本演练：`F:` 是独立 USB 设备（物理磁盘 1）。仅将 `E:\VulnAggregatorAcceptance\cnnvd-official.db` 与 1 份原文备份到原本为空的 `F:\测试用\open-vuln-fusion-cnnvd-backup`，总计 280591 字节；备份校验通过。恢复到 `E:\VulnAggregatorAcceptance\usb-recovery-cnnvd-test.db` 后，`integrity_check=ok`、外键检查无错误、1 条记录及原文 SHA-256 一致。这证明小样本异设备复制与恢复可用，**不能代表百万级数据的备份容量或长期容灾策略已验收**。没有清理或覆盖 U 盘上的其他内容。
+
 ## 真实数据验收记录
 
 2026-12-14 在本机 `data/acceptance.db`、`data/acceptance-raw/` 验证：CISA KEV 完整目录 1826 条、NVD 最近更新 39 条均成功入库且无隔离记录；另针对 `CVE-2021-44228` 从 NVD、GitHub 和 OSV 各导入一条官方记录，与 CISA 合并为一个四源聚合视图。四条原始文件的 SHA-256、SQLite `integrity_check` 与外键检查均通过；三个只读 API 端点返回正常。`python -m unittest discover -v` 已通过 42 项。这些是实际联通及有限范围验收，**不是** OSV/NVD/GitHub 全量验收。
@@ -103,5 +112,5 @@ python -m vuln_aggregator --db D:\Recovered\vulns.db --raw-dir D:\Recovered\raw 
 - 两库 `integrity_check` 为 `ok`，外键检查无异常；`full.db` 的 4983 个原始文件全部通过 SHA-256 校验。GitHub 的 5128 个原始文件中有 5126 个通过校验，另两份公告原文被本机安全软件阻止读取。重新从 GitHub 官方 API 取得的同两份公告规范化 JSON 与数据库原文 SHA-256 完全吻合，内容含 PHP 攻击示例；本机防护将原文判为 `Backdoor:PHP/Perhetshell.B!dha`。这是**本机安全软件对证据文件的拦截及验收边界，不作为项目实现缺陷**；但未经安全产品确认误报，不能断言这些内容绝对安全，也**不能声称 GitHub 原始文件已完整验收**。未关闭防护、设置目录排除项或绕过检测。
 - SQLite 在线备份和可读原文 ZIP 放在 `E:\VulnAggregatorAcceptance\sample-acceptance-backup-20261214\`，`raw.zip` 的 10109 个条目通过 ZIP 自检；`manifest.json` 列出两份无法备份的文件。恢复需解压到原 E 盘目录以保持数据库中的绝对路径。该备份不包含 3.36 GB 的 OSV 官方 `all.zip`，同盘备份不具备异盘容灾能力。完整恢复 GitHub 原文前，应先由用户按安全软件提示评估这两份文件，而不是直接设置安全排除项。
 
-CNNVD 真实详情 XML `CNNVD-2026-27436866.xml` 通过用户提供的官网有效期内签名链接取得，SHA-256 为 `db9b7e208216c21df0b83745e024e83982794d54910276eedc4d703cb1f5184b`，在 `E:\VulnAggregatorAcceptance\cnnvd-official.db` 导入 1 条、0 隔离，可由 `CVE-2026-142748` 查询；这只是**单条真实详情样本**，不代表全量包或自动登录流程验收。文件保存在忽略目录 `data/`，不提交官方原文或临时签名 URL。
+CNNVD 真实详情 XML `CNNVD-2026-27436866.xml` 先通过用户提供的官网有效期内签名链接取得，又通过 Selenium 辅助登录（人工完成滑块）从官网重新下载，两次 SHA-256 均为 `db9b7e208216c21df0b83745e024e83982794d54910276eedc4d703cb1f5184b`。在 `E:\VulnAggregatorAcceptance\cnnvd-official.db` 首次导入 1 条、0 隔离，重放为 `observed` 而非新增修订，可由 `CVE-2026-142748` 查询；这只是**单条真实详情样本**，不代表全量包验收。文件保存在忽略目录 `data/`，不提交官方原文或临时签名 URL。
 
