@@ -50,7 +50,7 @@ $env:CNNVD_XML_PATH = "C:\data\cnnvd-package.zip"
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw sync --source cnnvd
 ```
 
-CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)展示公开数据包，但 2026-12-14 实测访客签名成功、包列表仍返回站点业务错误 `code=5000`，因此**没有**假装在线包下载已可用，也不抓取网页 HTML 或绕过权限。下载官方 XML/ZIP 后可离线导入；若站点后来要求注册，再申请账号。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
+CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放，网页从 `/homePage/getXmlVulDownloadList` 取得包列表，并从 `/homePage/downloadXmlVulPackage` 取得下载地址。2026-12-14 的无账号尝试中，包列表曾返回业务错误 `code=5000`；缺少网页所需的签名参数时返回 `code=5111`，按官方网页公开的访客签名流程请求 `/tourist/sign` 则返回 `code=5101`、`Access denied`。这些响应不能证明必须注册，也不能证明解析器有缺陷；目前**没有取得可验证的官方真实 XML/ZIP 包**，因此不把合成 fixture 当真实验收，也不绕过网站权限。最简单的闭环是由使用者在官网正常下载一份 XML/ZIP，记录下载页及包名，将文件交给项目执行上述离线导入，再核对 `status`、原文 SHA-256、修订与查询结果；若官网明确要求登录，再注册/申请官方权限。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
 
 ## 数据与一致性
 
@@ -74,6 +74,8 @@ python -m vuln_aggregator --db D:\Recovered\vulns.db --raw-dir D:\Recovered\raw 
 
 每次备份使用**不存在的新目录**，恢复使用**不存在的数据库文件和原文目录**，不能覆盖现有数据。恢复会校验备份，再把原文路径重定位到目标目录；旧的物化查询缓存会丢弃并按需重建。如果隔离记录另行引用了外部原始路径，备份会明确失败，需先处理该依赖。应在独立磁盘上保留多代备份，并定期做真实恢复演练；当前未提供自动上传云端、加密或生产级多机一致性保障。
 
+2026-12-14 使用 `E:\VulnAggregatorAcceptance\full.db` 与 `full-raw` 实测：在 `E:/Project/OpenSource/data/full-offvolume-backup-20261214` 建立可迁移备份，备份核验通过，包含 4983 份原文；从该备份恢复到 `E:\VulnAggregatorAcceptance\recovery-drill-20261214.db` 和 `recovery-drill-20261214-raw`，数据库 `integrity_check=ok`、无外键错误，4983 个原文路径均存在于恢复目录。这验证了软件备份和路径重定位。**但本机 C、E 分区同属物理磁盘 0**，仅跨盘符不构成设备故障容灾；要完成真正异盘验收，还需将新备份放到独立 USB/移动硬盘、另一台机器的受控共享目录或经授权的私有云存储，并在另一物理设备上核验与恢复。备份含漏洞原文，不应公开分享；可对外部设备启用系统磁盘加密，至少保留两代并定期恢复演练。
+
 ## 真实数据验收记录
 
 2026-12-14 在本机 `data/acceptance.db`、`data/acceptance-raw/` 验证：CISA KEV 完整目录 1826 条、NVD 最近更新 39 条均成功入库且无隔离记录；另针对 `CVE-2021-44228` 从 NVD、GitHub 和 OSV 各导入一条官方记录，与 CISA 合并为一个四源聚合视图。四条原始文件的 SHA-256、SQLite `integrity_check` 与外键检查均通过；三个只读 API 端点返回正常。`python -m unittest discover -v` 已通过 42 项。这些是实际联通及有限范围验收，**不是** OSV/NVD/GitHub 全量验收。
@@ -89,7 +91,7 @@ python -m vuln_aggregator --db D:\Recovered\vulns.db --raw-dir D:\Recovered\raw 
 - `E:\VulnAggregatorAcceptance\full.db`：CISA 全目录 1826 条和 OSV 官方 ZIP 等间距样本 1001 条的同步批次成功、无隔离。另对 NVD 从全量分页开头取约 2152 条，并导入三条已在 C 盘核验过的官方 NVD、GitHub、OSV 记录；当前合计 NVD 2153、OSV 1002、GitHub 1 条。`CVE-2021-44228` 在 E 盘汇成一个包含四源的视图，三个 API 端点返回 200。
 - `E:\VulnAggregatorAcceptance\github.db`：匿名 GitHub reviewed 公告分页取得 5128 条。NVD 与 GitHub 的全量遍历主动止于抽样规模，批次标记为失败而非伪称全量成功，游标均未推进；这些库的数量不能当作相应来源的完整总数。
 - 抽样过程中曾有 NVD 1 条、GitHub 2 条因数据库锁冲突被记入历史隔离。三条后来离线重放均成功（结果为已有记录的观察），历史隔离审计记录仍保留。代码现将 SQLite 运行错误视作同步失败，不再当作坏数据隔离。
-- 两库 `integrity_check` 为 `ok`，外键检查无异常；`full.db` 的 4983 个原始文件全部通过 SHA-256 校验。GitHub 的 5128 个原始文件中有 5126 个通过校验，另两份公告原文被本机安全软件阻止读取，**不能声称 GitHub 原始文件已完整验收**；未关闭或绕过安全防护。
+- 两库 `integrity_check` 为 `ok`，外键检查无异常；`full.db` 的 4983 个原始文件全部通过 SHA-256 校验。GitHub 的 5128 个原始文件中有 5126 个通过校验，另两份公告原文被本机安全软件阻止读取。重新从 GitHub 官方 API 取得的同两份公告规范化 JSON 与数据库原文 SHA-256 完全吻合，内容含 PHP 攻击示例；本机防护将原文判为 `Backdoor:PHP/Perhetshell.B!dha`。这是**本机安全软件对证据文件的拦截及验收边界，不作为项目实现缺陷**；但未经安全产品确认误报，不能断言这些内容绝对安全，也**不能声称 GitHub 原始文件已完整验收**。未关闭防护、设置目录排除项或绕过检测。
 - SQLite 在线备份和可读原文 ZIP 放在 `E:\VulnAggregatorAcceptance\sample-acceptance-backup-20261214\`，`raw.zip` 的 10109 个条目通过 ZIP 自检；`manifest.json` 列出两份无法备份的文件。恢复需解压到原 E 盘目录以保持数据库中的绝对路径。该备份不包含 3.36 GB 的 OSV 官方 `all.zip`，同盘备份不具备异盘容灾能力。完整恢复 GitHub 原文前，应先由用户按安全软件提示评估这两份文件，而不是直接设置安全排除项。
 
 `python -m unittest discover -q` 通过 44 项。CNNVD 仍缺真实官方 XML/ZIP 样本，因此只有解析器和合成 fixture 验证，没有真实数据验收。

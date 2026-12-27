@@ -38,7 +38,7 @@ python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw serve --host
 2. 运行 `examples/demo.py`，指出 `synthetic: true`、四源列表、`osv_revisions: 2` 和 `soft_candidates: 1`。
 3. 运行 `show`，展开 `sources` 中的来源字段、`revision_id`、`raw_path`、`raw_sha256`；用 REST 修订接口展示两个历史版本。
 4. 如果在原开发机录制，可再展示 `E:\VulnAggregatorAcceptance\full.db` 的 `status` 和 `CVE-2021-44228` 四源视图，明确它是**有限真实数据验收**，不是全源全量。不要把本地数据库、官方大 ZIP 或无法读取的 GitHub 原文上传到 Git 仓库。
-5. 结尾说明边界：CNNVD 仍缺真实官方 XML/ZIP；OSV、NVD、GitHub 没有完成全量；E 盘 GitHub 样本中两份原始文件被本机安全软件阻止读取。具体数量与备份说明见 `README.md`。
+5. 结尾说明边界：CNNVD 仍缺真实官方 XML/ZIP；OSV、NVD、GitHub 没有完成全量；E 盘 GitHub 样本中两份原始文件因本机安全软件拦截未完成原文验收，这是环境/验收限制，不是已证实的代码缺陷。C、E 为同一物理磁盘，跨盘符演练不等于异设备容灾。具体数量与备份说明见 `README.md`。
 
 ## 验证与交付
 
