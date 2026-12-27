@@ -50,11 +50,17 @@ $env:CNNVD_XML_PATH = "C:\data\cnnvd-package.zip"
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw sync --source cnnvd
 ```
 
-CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放。无账号包列表曾返回 `code=5000`；缺少签名时返回 `code=5111`，匿名访客签名请求返回 `code=5101`。最简便的辅助流程使用可见 Chrome 与 Selenium：脚本从 `CNNVD_PASSWORD` 读取密码（Windows 用户环境变量也支持），填写邮箱和密码并提交；使用者在新窗口手动完成滑块后，脚本从该临时会话下载指定详情 XML。仅使用独立临时浏览器配置，结束后清理；不破解验证码，也不打印或保存密码、令牌。运行前安装可选依赖 `python -m pip install -e ".[browser]"`：
+CNNVD 官网[数据下载页](https://www.cnnvd.org.cn/frontend/dataDownLoad)称 XML 数据免费向公众开放。无账号包列表曾返回 `code=5000`；缺少签名时返回 `code=5111`，匿名访客签名请求返回 `code=5101`。最简便的辅助流程使用可见 Chrome 与 Selenium：脚本从 `CNNVD_PASSWORD` 读取密码（Windows 用户环境变量也支持），填写邮箱和密码并提交；默认仍由使用者在新窗口手动完成滑块，然后脚本从该临时会话下载指定详情 XML。仅使用独立临时浏览器配置，结束后清理；不打印或保存密码、令牌。运行前安装可选依赖 `python -m pip install -e ".[browser]"`（含 Selenium、NumPy 与 OpenCV）：
 
 ```powershell
 python examples/cnnvd_browser.py 800238065 --email your-email@example.com --out data/cnnvd-live.xml
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source cnnvd --file data/cnnvd-live.xml
+```
+
+需要在指定详情页的登录过程中辅助定位滑块时，可显式加 `--auto-slider`。脚本会读取当前页面上的两张滑块图片，用本地 OpenCV `Canny` 边缘检测与模板匹配求出缺口位置，再拖动滑块；图片不离开本机，不下载 AntiCAP 模型，也不包含 OCR、点选或旋转识别。默认关闭该项，可用 `--slider-attempts` 限制自动尝试次数（默认 3 次）。只调用 `vuln_aggregator.slider` 时可单独安装 `python -m pip install -e ".[slider]"`；浏览器辅助脚本需要 `.[browser]`。该辅助仅适用于本人账号和获准的访问范围；若 CNNVD 的使用规则不允许自动化登录流程，请不要启用。滑块匹配思路来自 MIT 许可的 [AntiCAP](https://github.com/81NewArk/AntiCAP)，许可与署名见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+```powershell
+python examples/cnnvd_browser.py 800238065 --out data/cnnvd-800238065.xml --auto-slider
 ```
 
 也可由使用者正常登录后，把当前会话的 `token` 从浏览器开发者工具的本站 Local Storage 放入**当前终端**的 `CNNVD_TOKEN`（不要粘贴到聊天、命令历史或 Git），直接使用无浏览器的下载命令：
@@ -66,7 +72,7 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw ingest-file --source 
 Remove-Item Env:CNNVD_TOKEN
 ```
 
-两种方式都只请求指定详情页的官方 `createdXml`，使用官网访客签名接口和已有登录令牌，下载地址必须为 CNNVD 官方 HTTPS XML 路径；验证 XML 后原子发布到不存在的新文件。网站会话过期、权限不足或格式变动时明确失败，不爬取 HTML、不自动处理验证码，也不枚举全站。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
+两种方式都只请求指定详情页的官方 `createdXml`，使用官网访客签名接口和已有登录令牌，下载地址必须为 CNNVD 官方 HTTPS XML 路径；验证 XML 后原子发布到不存在的新文件。网站会话过期、权限不足或格式变动时明确失败，不爬取 HTML、不枚举全站。`cnnvd-fetch` 只接收已有令牌，不处理验证码；浏览器辅助脚本默认人工完成滑块，只有显式指定 `--auto-slider` 才启用本机缺口定位。`CNNVD_XML_PATH` 未设置时调度安全跳过 CNNVD。
 
 ## 数据与一致性
 
@@ -113,4 +119,6 @@ U 盘小样本演练：`F:` 是独立 USB 设备（物理磁盘 1）。仅将 `E
 - SQLite 在线备份和可读原文 ZIP 放在 `E:\VulnAggregatorAcceptance\sample-acceptance-backup-20261214\`，`raw.zip` 的 10109 个条目通过 ZIP 自检；`manifest.json` 列出两份无法备份的文件。恢复需解压到原 E 盘目录以保持数据库中的绝对路径。该备份不包含 3.36 GB 的 OSV 官方 `all.zip`，同盘备份不具备异盘容灾能力。完整恢复 GitHub 原文前，应先由用户按安全软件提示评估这两份文件，而不是直接设置安全排除项。
 
 CNNVD 真实详情 XML `CNNVD-2026-27436866.xml` 先通过用户提供的官网有效期内签名链接取得，又通过 Selenium 辅助登录（人工完成滑块）从官网重新下载，两次 SHA-256 均为 `db9b7e208216c21df0b83745e024e83982794d54910276eedc4d703cb1f5184b`。在 `E:\VulnAggregatorAcceptance\cnnvd-official.db` 首次导入 1 条、0 隔离，重放为 `observed` 而非新增修订，可由 `CVE-2026-142748` 查询；这只是**单条真实详情样本**，不代表全量包验收。文件保存在忽略目录 `data/`，不提交官方原文或临时签名 URL。
+
+2026-12-28 使用本人账号完成一次真实端到端验证：脚本打开 Chrome 提交登录表单，`--auto-slider` 第 1 次拖动后任务未完成，页面刷新后第 2 次通过；登录成功后下载详情 ID `800238065`，得到 1 条记录和与上文相同的 SHA-256（`CNNVD-2026-27436866` / `CVE-2026-142748`）。验证日志和输出文件未包含账号密码或登录令牌，输出位于忽略目录 `data/cnnvd-account-test-20261228.xml`。当天 `python -m unittest discover -v` 通过 64 项。此记录只验证单条详情下载与本地滑块辅助，不代表 CNNVD 批量或全量包验收。
 

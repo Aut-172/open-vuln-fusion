@@ -1,6 +1,6 @@
 # 从零开始使用
 
-本指南先在本机运行**不依赖账号和网络**的演示，再逐项启用公开数据源。CNNVD 在线获取须有本人注册的官网账号，并在可见 Chrome 中亲自完成登录滑块；没有账号也可导入**自行从官网下载**的 XML/ZIP 文件。网站的登录规则、公开接口和下载许可可能变化，无法承诺任意时间、任意网络环境都能自动取得全部数据。
+本指南先在本机运行**不依赖账号和网络**的演示，再逐项启用公开数据源。CNNVD 在线获取须有本人注册的官网账号，并在可见 Chrome 中完成登录滑块（默认人工，也可显式启用脚本的本地缺口定位）；没有账号也可导入**自行从官网下载**的 XML/ZIP 文件。网站的登录规则、公开接口和下载许可可能变化，无法承诺任意时间、任意网络环境都能自动取得全部数据。
 
 ## 1. 准备环境
 
@@ -8,11 +8,11 @@
 | --- | --- |
 | 离线演示、数据库、命令行、API、测试、备份 | Python 3.11 或更新版本、可写磁盘空间；SQLite 随 Python 标准库提供 |
 | OSV、NVD、GitHub Advisory、CISA KEV 在线同步 | 可访问对应官方 HTTPS 服务；GitHub/NVD 密钥可选，公开接口有速率限制 |
-| CNNVD 官网详情 XML 辅助下载 | CNNVD 本人账号、可访问官网、图形桌面、Google Chrome、可手工完成滑块；额外安装项目的 `[browser]` 依赖；ChromeDriver 由 Selenium Manager 在首次运行时获取，可能需要联网 |
+| CNNVD 官网详情 XML 辅助下载 | CNNVD 本人账号、可访问官网、图形桌面、Google Chrome；默认人工完成滑块，可选 `--auto-slider` 本地定位缺口；额外安装项目的 `[browser]` 依赖（含 NumPy、OpenCV）；ChromeDriver 由 Selenium Manager 在首次运行时获取，可能需要联网 |
 | CNNVD 本地 XML/ZIP 导入 | 官方下载的 XML/ZIP 文件；无需 Chrome、Selenium 或 CNNVD 登录脚本 |
 | 异设备备份 | 足够空间的独立磁盘/U 盘或受控异机目录；仅不同盘符不一定是不同设备 |
 
-项目的 Python 依赖由 `pyproject.toml` 管理：基础安装包含 `httpx`、`pydantic`，浏览器辅助功能另需 `selenium`；测试使用标准库 `unittest`，`pytest` 是可选开发依赖。不需要单独安装 SQLite 服务器、数据库账号或 Docker。运行以下命令前，将终端切换到仓库根目录；命令中的目录为示例，可按自身路径调整。
+项目的 Python 依赖由 `pyproject.toml` 管理：基础安装包含 `httpx`、`pydantic`，浏览器辅助功能另需 `selenium`、`numpy` 与 `opencv-python-headless`；测试使用标准库 `unittest`，`pytest` 是可选开发依赖。不需要单独安装 SQLite 服务器、数据库账号或 Docker。运行以下命令前，将终端切换到仓库根目录；命令中的目录为示例，可按自身路径调整。
 
 **Windows PowerShell**：安装 Python 和 Git 后，在终端中执行：
 
@@ -25,7 +25,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -q
 ```
 
-后续在同一终端用 `.\.venv\Scripts\python.exe` 代替本指南中的 `python`；不必修改 PowerShell 脚本执行策略，也不必激活虚拟环境。如果只用离线功能，可以把安装命令改为 `-e .`，跳过 Selenium。
+后续在同一终端用 `.\.venv\Scripts\python.exe` 代替本指南中的 `python`；不必修改 PowerShell 脚本执行策略，也不必激活虚拟环境。如果只用离线功能，可以把安装命令改为 `-e .`，跳过 Selenium、NumPy 与 OpenCV。
 
 **macOS/Linux**：安装 Python 3.11+、Git；需要浏览器辅助下载时另装 Google Chrome，然后执行：
 
@@ -81,7 +81,15 @@ Remove-Item Env:CNNVD_PASSWORD
 Remove-Item Env:CNNVD_EMAIL
 ```
 
-等待上限默认 300 秒，可用 `--timeout 600` 延长。脚本只下载**指定详情 ID**，不自动破解验证码、不遍历全站。输出 XML 成功后，再明确导入：
+若 CNNVD 的使用规则允许，并希望脚本辅助完成滑块，可显式加 `--auto-slider`：
+
+```powershell
+python examples/cnnvd_browser.py 800238065 --out data/cnnvd-800238065.xml --auto-slider
+```
+
+该模式只读取当前页面上的两张滑块图片，用本地 OpenCV 的 `Canny` 边缘检测与模板匹配定位缺口，再拖动滑块；图片不离开本机，不下载 AntiCAP 模型，也不包含 OCR、点选或旋转识别。默认仍关闭；`--slider-attempts` 可限制自动尝试次数（默认 3 次）。登录表单定位已改用稳定的 CSS 类名，不再依赖中文字符串；官网改版时仍需检查选择器。滑块匹配思路来自 MIT 许可的 [AntiCAP](https://github.com/81NewArk/AntiCAP)，许可与署名见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+等待上限默认 300 秒，可用 `--timeout 600` 延长。脚本只下载**指定详情 ID**，默认不自动处理滑块，指定 `--auto-slider` 后仅尝试本机缺口定位；两种模式都不遍历全站。输出 XML 成功后，再明确导入：
 
 ```powershell
 python -m vuln_aggregator --db data/live.db --raw-dir data/live-raw ingest-file --source cnnvd --file data/cnnvd-800238065.xml
@@ -106,7 +114,8 @@ python -m vuln_aggregator --db data/recovered.db --raw-dir data/recovered-raw re
 
 - `ModuleNotFoundError`：确认用的是已安装项目的虚拟环境 Python；浏览器功能另需 `.[browser]`。
 - `ChromeDriver` 与 Chrome 版本不匹配：脚本让 Selenium Manager 忽略 PATH 中的旧驱动，首次获取匹配驱动仍需网络；检查 Chrome 安装、网络和权限。
-- CNNVD 登录窗口未出现或超时：检查图形桌面、Chrome 与网站可达性；在窗口中手动登录，必要时提高 `--timeout`。官网改版可能需要更新输入框定位。
+- CNNVD 登录窗口未出现或超时：检查图形桌面、Chrome 与网站可达性；在窗口中手动登录，必要时提高 `--timeout`。官网改版可能需要更新 CSS 选择器。
+- `--auto-slider` 提示缺少依赖或定位失败：先确认已安装 `.[browser]`；页面刷新后会自动重试，达到 `--slider-attempts` 后可在窗口内手动完成滑块。滑块不显示或图片结构改变时，去掉该参数使用默认人工模式。
 - CNNVD 返回 `Access denied`、`code=5101`/`5000`：检查账号状态、滑块是否成功、网站权限或服务状态；不应绕过网站控制。可使用官网正常提供的 XML/ZIP 离线导入。
 - XML 导入被隔离：先核对是否下载了官方 XML、格式是否符合当前解析器，并查看 `status`；保留原文件排查，不把合成 fixture 当真实数据。
 - `FileExistsError`：下载、备份和恢复都要求新目标路径；不要在同名文件上覆盖。
