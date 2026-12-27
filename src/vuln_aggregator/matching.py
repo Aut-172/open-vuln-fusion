@@ -9,6 +9,10 @@ from .db import Database
 from .schema import extract_identifiers, normalize_identifier, utc_now
 
 
+MAX_PACKAGE_MATCHES = 50
+MAX_CANDIDATES_PER_RECORD = 100
+
+
 def _record_vulnerability(connection: sqlite3.Connection, record_id: str) -> sqlite3.Row | None:
     return connection.execute(
         "SELECT rva.*, v.status FROM record_vulnerability_assertions rva JOIN vulnerabilities v ON v.id=rva.vulnerability_id WHERE rva.source_record_id=? AND v.status='active' ORDER BY rva.created_at LIMIT 1",
@@ -202,28 +206,46 @@ def generate_hard_decisions(db: Database, source_record_id: str) -> list[dict[st
 
 
 def generate_soft_candidates(db: Database, source_record_id: str) -> list[dict[str, Any]]:
-    """Create review-only candidates using indexed current affected assertions."""
+    """Create bounded review-only candidates without expanding popular packages pairwise."""
     db.initialize()
     candidates: list[dict[str, Any]] = []
     with db.transaction() as connection:
-        names = {row["name"] for row in connection.execute(
-            """SELECT DISTINCT lower(a.package_name) AS name FROM source_records s
+        revision = connection.execute("SELECT current_revision_id FROM source_records WHERE id=?", (source_record_id,)).fetchone()
+        if revision is None:
+            return candidates
+        names = {(row["ecosystem"], row["name"]) for row in connection.execute(
+            """SELECT DISTINCT lower(a.package_ecosystem) AS ecosystem, lower(a.package_name) AS name FROM source_records s
                JOIN affected_assertions a ON a.revision_id=s.current_revision_id
                WHERE s.id=? AND a.package_name IS NOT NULL""", (source_record_id,),
         )}
-        if not names:
-            return candidates
-        placeholders = ",".join("?" for _ in names)
-        rows = connection.execute(
-            f"""SELECT DISTINCT s.id, s.source, s.record_key, lower(a.package_name) AS name
-                FROM affected_assertions a JOIN source_records s ON s.current_revision_id=a.revision_id
-                WHERE lower(a.package_name) IN ({placeholders}) AND s.id<>?""",
-            [*sorted(names), source_record_id],
-        )
         overlaps: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            entry = overlaps.setdefault(row["id"], {"source": row["source"], "record_key": row["record_key"], "names": set()})
-            entry["names"].add(row["name"])
+        for ecosystem, name in sorted(names, key=lambda item: (item[0] or "", item[1])):
+            if len(overlaps) >= MAX_CANDIDATES_PER_RECORD:
+                reason = f"per-record candidate limit of {MAX_CANDIDATES_PER_RECORD} reached"
+            else:
+                rows = list(connection.execute(
+                    """SELECT DISTINCT s.id, s.source, s.record_key
+                       FROM affected_assertions a JOIN source_records s ON s.current_revision_id=a.revision_id
+                       WHERE lower(a.package_ecosystem) IS ? AND lower(a.package_name)=? AND s.id<>?
+                       LIMIT ?""",
+                    (ecosystem, name, source_record_id, MAX_PACKAGE_MATCHES + 1),
+                ))
+                reason = (f"package has more than {MAX_PACKAGE_MATCHES} current matching records"
+                          if len(rows) > MAX_PACKAGE_MATCHES else "")
+                if not reason and len(overlaps | {row["id"]: None for row in rows}) > MAX_CANDIDATES_PER_RECORD:
+                    reason = f"per-record candidate limit of {MAX_CANDIDATES_PER_RECORD} reached"
+                if not reason:
+                    for row in rows:
+                        entry = overlaps.setdefault(row["id"], {"source": row["source"], "record_key": row["record_key"], "names": set()})
+                        entry["names"].add(name)
+            if reason:
+                connection.execute(
+                    """INSERT OR IGNORE INTO candidate_generation_skips
+                       (id, source_record_id, revision_id, package_key, reason, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (str(uuid4()), source_record_id, revision["current_revision_id"],
+                     json.dumps([ecosystem, name], ensure_ascii=False), reason, utc_now()),
+                )
         for record_id, entry in overlaps.items():
             explanation = f"package name overlap only: {', '.join(sorted(entry['names']))}; manual review required"
             connection.execute(

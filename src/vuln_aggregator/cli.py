@@ -51,6 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     candidates = subparsers.add_parser("candidates", help="show merge decisions for a record")
     candidates.add_argument("source_record_id")
+    skips = subparsers.add_parser("candidate-skips", help="show package names omitted from pairwise candidate generation")
+    skips.add_argument("source_record_id")
     return parser
 
 
@@ -118,6 +120,15 @@ def main(argv: list[str] | None = None) -> int:
             rows = connection.execute(
                 "SELECT * FROM merge_decisions WHERE left_record_id=? OR right_record_id=? ORDER BY created_at",
                 (args.source_record_id, args.source_record_id),
+            )
+            print(json.dumps([dict(row) for row in rows], ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "candidate-skips":
+        with db.connect() as connection:
+            rows = connection.execute(
+                """SELECT package_key, reason, revision_id, created_at FROM candidate_generation_skips
+                   WHERE source_record_id=? ORDER BY created_at, package_key""",
+                (args.source_record_id,),
             )
             print(json.dumps([dict(row) for row in rows], ensure_ascii=False, indent=2))
         return 0

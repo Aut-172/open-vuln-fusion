@@ -14,7 +14,7 @@
 
 `连接器 → 原始文件及 SHA-256 → SourceRecord → SourceRecordRevision → 来源断言 → Vulnerability → ResolvedView`
 
-同步批次（SyncRun）记录成功、失败与隔离；成功时才推进 SyncCursor。相同内容再次抓取只增加观察记录，内容变更才创建新修订；旧修订和原始文件不覆盖。CVE、GHSA、OSV alias 等明确标识可建立有解释的硬关联；仅包名相同只生成待人工复核候选，不能自动归并。OSV upstream、related 保留为关系。当前修订失去共享标识时可拆分实体。查询结果带修订 ID、原始路径和 SHA-256，便于追溯。
+同步批次（SyncRun）记录成功、失败与隔离；成功时才推进 SyncCursor。相同内容再次抓取只增加观察记录，内容变更才创建新修订；旧修订和原始文件不覆盖。CVE、GHSA、OSV alias 等明确标识可建立有解释的硬关联；生态和包名重叠仅生成有数量上限的人工复核候选，不能自动归并；过于常见的包名会记录跳过原因而不生成海量配对。OSV upstream、related 保留为关系。当前修订失去共享标识时可拆分实体。查询结果带修订 ID、原始路径和 SHA-256，便于追溯。
 
 ## 安装与离线演示（Windows PowerShell）
 

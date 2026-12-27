@@ -135,6 +135,74 @@ class VerificationTests(unittest.TestCase):
                     "EXPLAIN QUERY PLAN SELECT * FROM affected_assertions WHERE lower(package_name)=?", ("demo",))]
             self.assertTrue(any("idx_affected_name_lower" in detail for detail in plan))
 
+    def test_candidate_generation_bounds_popular_packages_and_records_skips(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            def ingest(record_id, ecosystem="PyPI"):
+                payload = {"id": record_id, "affected": [{"package": {"ecosystem": ecosystem, "name": "demo"}}]}
+                return ingest_record(db, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
+            with patch("vuln_aggregator.matching.MAX_PACKAGE_MATCHES", 2):
+                first = ingest("OSV-2026-limit-1")
+                ingest("OSV-2026-limit-2")
+                third = ingest("OSV-2026-limit-3")
+                self.assertEqual(len(third["soft_candidates"]), 2)
+                fourth = ingest("OSV-2026-limit-4")
+                self.assertEqual(fourth["soft_candidates"], [])
+                other = ingest("OSV-2026-limit-5", ecosystem="npm")
+                self.assertEqual(other["soft_candidates"], [])
+            with db.connect() as connection:
+                skips = list(connection.execute(
+                    "SELECT package_key, reason FROM candidate_generation_skips WHERE source_record_id=?",
+                    (fourth["source_record_id"],),
+                ))
+                self.assertEqual(len(skips), 1)
+                self.assertEqual(json.loads(skips[0]["package_key"]), ["pypi", "demo"])
+                self.assertIn("more than 2", skips[0]["reason"])
+                plan = [row["detail"] for row in connection.execute(
+                    "EXPLAIN QUERY PLAN SELECT * FROM affected_assertions "
+                    "WHERE lower(package_ecosystem) IS ? AND lower(package_name)=?", ("pypi", "demo"),
+                )]
+                self.assertTrue(any("idx_affected_ecosystem_name_lower" in detail for detail in plan))
+            with patch("builtins.print") as printed:
+                self.assertEqual(main(["--db", str(db.path), "candidate-skips", fourth["source_record_id"]]), 0)
+            self.assertEqual(len(json.loads(printed.call_args[0][0])), 1)
+            self.assertNotEqual(first["vulnerability_id"], fourth["vulnerability_id"])
+
+    def test_candidate_limit_per_record_records_unsearched_package(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            def ingest(record_id, packages):
+                payload = {"id": record_id, "affected": [{"package": {"name": name}} for name in packages]}
+                return ingest_record(db, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
+            for name in ("a", "b", "c"):
+                ingest(f"OSV-2026-{name}", [name])
+            with patch("vuln_aggregator.matching.MAX_CANDIDATES_PER_RECORD", 2):
+                result = ingest("OSV-2026-all", ["a", "b", "c"])
+            self.assertEqual(len(result["soft_candidates"]), 2)
+            with db.connect() as connection:
+                row = connection.execute(
+                    "SELECT package_key, reason FROM candidate_generation_skips WHERE source_record_id=?",
+                    (result["source_record_id"],),
+                ).fetchone()
+                self.assertEqual(json.loads(row["package_key"]), [None, "c"])
+                self.assertIn("per-record", row["reason"])
+
+    def test_v2_database_adds_bounded_candidate_schema(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "db.sqlite"
+            db = Database(path, Path(directory) / "raw")
+            db.initialize()
+            with db.connect() as connection:
+                connection.execute("DROP TABLE candidate_generation_skips")
+                connection.execute("PRAGMA user_version=2")
+            upgraded = Database(path, Path(directory) / "raw")
+            upgraded.initialize()
+            with upgraded.connect() as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertIsNotNone(connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name='candidate_generation_skips'"
+                ).fetchone())
+
     def test_removed_alias_splits_entity_and_readdition_merges_again(self) -> None:
         with TemporaryDirectory() as directory:
             db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
@@ -207,7 +275,7 @@ class VerificationTests(unittest.TestCase):
             ingest_record(upgraded, FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode()))
             self.assertEqual(len(upgraded.revisions("osv", "OSV-2026-4")), 3)
             with upgraded.connect() as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
                 self.assertEqual(list(connection.execute("PRAGMA foreign_key_check")), [])
                 self.assertEqual(connection.execute("SELECT count(*) FROM text_assertions").fetchone()[0], 3)
 

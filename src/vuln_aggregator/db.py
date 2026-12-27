@@ -180,6 +180,15 @@ CREATE TABLE IF NOT EXISTS merge_decisions (
     created_at TEXT NOT NULL,
     UNIQUE(left_record_id, right_record_id, rule_code)
 );
+CREATE TABLE IF NOT EXISTS candidate_generation_skips (
+    id TEXT PRIMARY KEY,
+    source_record_id TEXT NOT NULL REFERENCES source_records(id),
+    revision_id TEXT NOT NULL REFERENCES source_record_revisions(id),
+    package_key TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(revision_id, package_key)
+);
 CREATE TABLE IF NOT EXISTS resolved_views (
     vulnerability_id TEXT PRIMARY KEY REFERENCES vulnerabilities(id),
     computed_at TEXT NOT NULL,
@@ -200,7 +209,10 @@ CREATE INDEX IF NOT EXISTS idx_revision_hash ON source_record_revisions(content_
 CREATE INDEX IF NOT EXISTS idx_revision_record ON source_record_revisions(source_record_id, revision_number);
 CREATE INDEX IF NOT EXISTS idx_reference_url ON reference_assertions(url);
 CREATE INDEX IF NOT EXISTS idx_affected_package ON affected_assertions(package_ecosystem, package_name);
+CREATE INDEX IF NOT EXISTS idx_source_current_revision ON source_records(current_revision_id);
 CREATE INDEX IF NOT EXISTS idx_affected_name_lower ON affected_assertions(lower(package_name));
+CREATE INDEX IF NOT EXISTS idx_affected_ecosystem_name_lower ON affected_assertions(lower(package_ecosystem), lower(package_name));
+CREATE INDEX IF NOT EXISTS idx_candidate_skip_record ON candidate_generation_skips(source_record_id);
 CREATE INDEX IF NOT EXISTS idx_version_event_type ON version_events(event_type, version);
 CREATE INDEX IF NOT EXISTS idx_merge_decision_pair ON merge_decisions(left_record_id, right_record_id);
 """
@@ -246,8 +258,8 @@ class Database:
                 return
             with self.connect() as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version > 2:
-                    raise RuntimeError(f"database schema version {version} is newer than supported version 2")
+                if version > 3:
+                    raise RuntimeError(f"database schema version {version} is newer than supported version 3")
                 connection.execute("PRAGMA journal_mode = WAL")
                 connection.executescript(SCHEMA)
                 if version < 2:
@@ -258,7 +270,7 @@ class Database:
                         "ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url",
                         (name, display_name, base_url),
                     )
-                connection.execute("PRAGMA user_version = 2")
+                connection.execute("PRAGMA user_version = 3")
             self._initialized = True
 
     @staticmethod
