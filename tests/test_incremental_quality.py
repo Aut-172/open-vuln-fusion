@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import hashlib
@@ -23,6 +23,29 @@ from vuln_aggregator.service import _cisa_reconciled_records, ingest_record, syn
 
 
 class IncrementalQualityTests(unittest.TestCase):
+    def test_nvd_long_outage_is_split_into_bounded_windows(self) -> None:
+        connector = NvdConnector()
+        requests = []
+        def get_json(_url, headers, params):
+            requests.append(dict(params))
+            return {"totalResults": 0, "vulnerabilities": []}
+        connector.http.get_json = get_json
+        start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        try:
+            self.assertEqual(list(connector.pages(start=start, end=start + timedelta(days=250))), [])
+            self.assertEqual(len(requests), 3)
+            for previous, following in zip(requests, requests[1:]):
+                self.assertEqual(previous["lastModEndDate"], following["lastModStartDate"])
+            for request in requests:
+                begin = datetime.fromisoformat(request["lastModStartDate"].replace("Z", "+00:00"))
+                end = datetime.fromisoformat(request["lastModEndDate"].replace("Z", "+00:00"))
+                self.assertLessEqual(end - begin, timedelta(days=119))
+                self.assertEqual(request["startIndex"], 0)
+            with self.assertRaisesRegex(ValueError, "starts after"):
+                list(connector.pages(start=start + timedelta(days=1), end=start))
+        finally:
+            connector.http.close()
+
     def test_osv_full_sync_from_local_official_zip(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

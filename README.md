@@ -34,7 +34,7 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw schedule --poll-secon
 - 首次 OSV 同步使用官方 `all.zip`，可能下载大量数据；之后读取 `modified_id.csv`（时间戳在第一列、ID 在第二列）。如需重做全量，使用 `sync --source osv --full`。NVD `--full` 可读取全部分页，耗时较长。
 - OSV 全量包以流式下载写入临时磁盘文件，网络中断后通过 HTTP Range 续传，再逐条读取 ZIP，避免将整个压缩包载入内存；运行期间需要同时容纳临时包、原始记录及数据库的磁盘空间。
 - 对于耗时较长或可能跨进程重启的下载，可先用支持断点续传的工具保存官方 `all.zip`，再执行 `sync --source osv --archive <本地ZIP路径>`；这次导入按完整快照处理并在成功后推进游标，后续增量仍使用官方修改列表。不要把未下载完成的文件作为 `--archive` 输入。
-- GitHub 使用无需登录的[公共全局公告 REST API](https://docs.github.com/en/rest/security-advisories/global-advisories)，通过 `updated` 时间过滤和响应头中的 `after` 游标分页；匿名全量同步在官方速率限制触发后等待重置再继续，因此可能运行数小时；可选配置 `GITHUB_TOKEN` 提高限额。NVD 使用 CVE API 2.0，`NVD_API_KEY` 可选。
+- GitHub 使用无需登录的[公共全局公告 REST API](https://docs.github.com/en/rest/security-advisories/global-advisories)，通过 `updated` 时间过滤和响应头中的 `after` 游标分页；匿名全量同步在官方速率限制触发后等待重置再继续，因此可能运行数小时；可选配置 `GITHUB_TOKEN` 提高限额。NVD 使用 CVE API 2.0，`NVD_API_KEY` 可选；长时间停机后的修改时间区间按最多 119 天分段补采，全部窗口成功后才推进批次游标。
 - CISA 每次对比完整 KEV 目录，并将收到的整个原始目录按 SHA-256 留存到同步批次；目录移除将创建带 `_catalog_removed` 的撤回修订，不物理删除。所有网络同步遇到解析失败/隔离记录都不推进游标；失败后下一次重试。
 - 自动调度频率：NVD 2 小时、OSV/GitHub 4 小时、CISA 6 小时、CNNVD 1 天；时间游标重叠 10 分钟。从首次启动调度起每 7 天对 OSV、NVD、GitHub 进行全量一致性检查（CISA 本来就是全量），失败的全量检查会重试。调度检查点及上次成功同步记录存于数据库，重启不重置周期；调度进程仍需持续运行，停机期间的检查在重启后补做。
 - 同一个 SQLite 数据库不要同时运行多个独立的 `sync` 进程；SQLite 写事务会互相争用，可能产生 `database is locked` 隔离记录。按来源串行同步，或使用单个调度进程。

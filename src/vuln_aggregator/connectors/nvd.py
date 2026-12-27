@@ -27,6 +27,18 @@ class NvdConnector(Connector):
         return records
 
     def pages(self, start: datetime | None = None, end: datetime | None = None, page_size: int = 2000) -> Iterator[FetchedRecord]:
+        if start is not None and end is not None:
+            start = start.astimezone(timezone.utc)
+            end = end.astimezone(timezone.utc)
+            if start > end:
+                raise ValueError("NVD modified date range starts after it ends")
+            window = timedelta(days=119)
+            while end - start > window:
+                yield from self._pages_once(start, start + window, page_size)
+                start += window
+        yield from self._pages_once(start, end, page_size)
+
+    def _pages_once(self, start: datetime | None, end: datetime | None, page_size: int) -> Iterator[FetchedRecord]:
         params: dict[str, str | int] = {"startIndex": 0, "resultsPerPage": page_size}
         if start:
             params["lastModStartDate"] = start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
