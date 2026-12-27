@@ -2,7 +2,7 @@
 
 ## 目标与范围
 
-本项目是《软件开源开发》课程的可运行原型。它从 OSV、NVD、GitHub Advisory、CISA KEV 获取公开漏洞记录，并支持 CNNVD 官方 XML/ZIP 快照的离线导入；统一查询时保留每个来源的原始内容、历史修订和证据，不把不同来源的 CVSS、描述或受影响范围覆盖成单一值。项目提供命令行、只读 REST API 和周期调度，不包含图形网页、用户登录或生产级高可用部署。
+本项目是《软件开源开发》课程的可运行原型。它从 OSV、NVD、GitHub Advisory、CISA KEV 获取公开漏洞记录，并支持 CNNVD 官方 XML/ZIP 快照的离线导入及使用已登录会话令牌下载指定详情 XML；统一查询时保留每个来源的原始内容、历史修订和证据，不把不同来源的 CVSS、描述或受影响范围覆盖成单一值。项目提供命令行、只读 REST API 和周期调度，不包含图形网页、自动处理验证码的用户登录或生产级高可用部署。
 
 ## 技术与结构
 
@@ -30,7 +30,7 @@ python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw serve --host
 
 在另一个终端访问 `http://127.0.0.1:8000/health`、`http://127.0.0.1:8000/vulnerabilities/CVE-2099-12345` 和 `http://127.0.0.1:8000/records/osv/OSV-2099-demo/revisions`。演示库含四个硬关联来源、两版 OSV 历史和一个只生成软候选的同包名记录；重复运行脚本不会增加 OSV 修订。服务只应在本机可信环境运行，默认无认证，不得直接暴露公网。
 
-可用 `python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw ingest-file --source cnnvd --file tests/cnnvd_fixture.xml` 展示 XML 解析，但此文件是**合成测试样本**，不能称为 CNNVD 官方数据验收。
+可用 `python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw ingest-file --source cnnvd --file tests/cnnvd_fixture.xml` 展示 XML 解析；此文件是**合成测试样本**。另有官网真实详情 XML 单条导入验收，详见 `README.md`，不代表 CNNVD 全量验收。
 
 ## 录制 PPT 演示视频建议
 
@@ -38,7 +38,7 @@ python -m vuln_aggregator --db data/demo.db --raw-dir data/demo-raw serve --host
 2. 运行 `examples/demo.py`，指出 `synthetic: true`、四源列表、`osv_revisions: 2` 和 `soft_candidates: 1`。
 3. 运行 `show`，展开 `sources` 中的来源字段、`revision_id`、`raw_path`、`raw_sha256`；用 REST 修订接口展示两个历史版本。
 4. 如果在原开发机录制，可再展示 `E:\VulnAggregatorAcceptance\full.db` 的 `status` 和 `CVE-2021-44228` 四源视图，明确它是**有限真实数据验收**，不是全源全量。不要把本地数据库、官方大 ZIP 或无法读取的 GitHub 原文上传到 Git 仓库。
-5. 结尾说明边界：CNNVD 仍缺真实官方 XML/ZIP；OSV、NVD、GitHub 没有完成全量；E 盘 GitHub 样本中两份原始文件因本机安全软件拦截未完成原文验收，这是环境/验收限制，不是已证实的代码缺陷。C、E 为同一物理磁盘，跨盘符演练不等于异设备容灾。具体数量与备份说明见 `README.md`。
+5. 结尾说明边界：CNNVD 已有单条真实详情 XML 验收，但没有完成全量包或自动登录验收；OSV、NVD、GitHub 没有完成全量；E 盘 GitHub 样本中两份原始文件因本机安全软件拦截未完成原文验收，这是环境/验收限制，不是已证实的代码缺陷。C、E 为同一物理磁盘，跨盘符演练不等于异设备容灾。具体数量与备份说明见 `README.md`。
 
 ## 验证与交付
 

@@ -59,12 +59,19 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("bundle")
     restore = subparsers.add_parser("restore", help="restore a backup to new database and raw paths")
     restore.add_argument("bundle")
+    cnnvd_fetch = subparsers.add_parser("cnnvd-fetch", help="fetch one official detail XML using CNNVD_TOKEN")
+    cnnvd_fetch.add_argument("detail_id", help="numeric vulId from the official detail page")
+    cnnvd_fetch.add_argument("--out", required=True, help="new XML file path")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "cnnvd-fetch":
+        from .cnnvd_download import fetch_detail_xml
+        print(json.dumps(fetch_detail_xml(args.detail_id, args.out), ensure_ascii=False, indent=2))
+        return 0
     if args.command in ("backup", "verify-backup", "restore"):
         from .backup import create_backup, restore_backup, verify_backup
         if args.command == "verify-backup":

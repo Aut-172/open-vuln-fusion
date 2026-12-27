@@ -6,6 +6,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
+import httpx
+
+from vuln_aggregator.cnnvd_download import fetch_detail_xml
 from vuln_aggregator.connectors.cnnvd import CnnvdConnector, CnnvdMappingRequired
 from vuln_aggregator.db import Database
 from vuln_aggregator.service import ingest_record, parse_file_records, show_identifier
@@ -15,6 +18,53 @@ FIXTURE = Path(__file__).with_name("cnnvd_fixture.xml")
 
 
 class CnnvdXmlTests(unittest.TestCase):
+    def test_official_detail_download_uses_session_and_validates_xml(self) -> None:
+        requests = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if request.url.path.endswith("/tourist/sign"):
+                self.assertIn(b"POST/cnnvdweb/homePage/createdXml/800238065", request.content)
+                self.assertEqual(request.headers["token"], "test-session")
+                return httpx.Response(200, json={"code": 200, "data": "signed"})
+            if request.url.path.endswith("/homePage/createdXml/800238065"):
+                self.assertEqual(request.headers["X-Sign"], "signed")
+                return httpx.Response(200, json={"code": 200, "data": {
+                    "url": "https://www.cnnvd.org.cn/cnnvd-vul-xml/u1/example.xml?signature=example"}})
+            return httpx.Response(200, content=FIXTURE.read_bytes())
+
+        with TemporaryDirectory() as directory, httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            destination = Path(directory) / "official.xml"
+            result = fetch_detail_xml("800238065", destination, token="test-session", client=client)
+            self.assertEqual(result["record_ids"], ["CNNVD-202509-2288"])
+            self.assertEqual(destination.read_bytes(), FIXTURE.read_bytes())
+            self.assertEqual(len(requests), 3)
+            with self.assertRaises(FileExistsError):
+                fetch_detail_xml("800238065", destination, token="test-session", client=client)
+
+    def test_detail_download_rejects_external_urls_and_invalid_xml(self) -> None:
+        download_url = "https://example.org/secret.xml"
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/tourist/sign"):
+                return httpx.Response(200, json={"code": 200, "data": "signed"})
+            if request.url.path.endswith("/homePage/createdXml/123"):
+                return httpx.Response(200, json={"code": 200, "data": {
+                    "url": download_url}})
+            return httpx.Response(200, content=b"<foreign/>")
+
+        with TemporaryDirectory() as directory, httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            destination = Path(directory) / "official.xml"
+            with self.assertRaisesRegex(ValueError, "expected official host"):
+                fetch_detail_xml("123", destination, token="test-session", client=client)
+            self.assertFalse(destination.exists())
+            with self.assertRaisesRegex(ValueError, "numeric"):
+                fetch_detail_xml("../123", destination, token="test-session", client=client)
+            download_url = "https://www.cnnvd.org.cn/cnnvd-vul-xml/u1/invalid.xml"
+            with self.assertRaises(CnnvdMappingRequired):
+                fetch_detail_xml("123", destination, token="test-session", client=client)
+            self.assertFalse(destination.exists())
+
     def test_official_xml_fields_are_retained(self) -> None:
         record, = CnnvdConnector().records_from_xml(FIXTURE.read_bytes())
         self.assertEqual(record.envelope.record_id, "CNNVD-202509-2288")
