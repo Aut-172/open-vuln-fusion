@@ -20,7 +20,7 @@ def create_handler(db: Database):
                 if len(parts) == 2 and parts[0] == "vulnerabilities":
                     matches = find_vulnerabilities(db, parts[1])
                     ids = dict.fromkeys(row["vulnerability_id"] for row in matches)
-                    views = [build_resolved_view(db, vulnerability_id) for vulnerability_id in ids]
+                    views = [build_resolved_view(db, vulnerability_id, persist=False) for vulnerability_id in ids]
                     self._send(200, views)
                     return
                 if len(parts) == 4 and parts[0] == "records" and parts[3] == "revisions":

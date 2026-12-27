@@ -234,9 +234,9 @@ def generate_soft_candidates(db: Database, source_record_id: str) -> list[dict[s
     return candidates
 
 
-def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
+def build_resolved_view(db: Database, vulnerability_id: str, *, persist: bool = True) -> dict[str, Any]:
     db.initialize()
-    with db.transaction() as connection:
+    with (db.transaction() if persist else db.connect()) as connection:
         records = list(connection.execute(
             """SELECT DISTINCT s.id, s.source, s.record_key, r.id AS revision_id, r.revision_number, r.normalized_json,
                       r.content_hash, r.raw_artifact_id, a.path AS raw_path, a.sha256 AS raw_sha256,
@@ -270,10 +270,11 @@ def build_resolved_view(db: Database, vulnerability_id: str) -> dict[str, Any]:
             "sources": sources,
             "identifiers": sorted({identifier for item in sources for identifier in extract_identifiers(item["payload"], item["source"])}),
         }
-        connection.execute(
-            "INSERT INTO resolved_views(vulnerability_id, computed_at, view_json) VALUES (?, ?, ?) ON CONFLICT(vulnerability_id) DO UPDATE SET computed_at=excluded.computed_at, view_json=excluded.view_json",
-            (vulnerability_id, view["computed_at"], json.dumps(view, ensure_ascii=False, sort_keys=True)),
-        )
+        if persist:
+            connection.execute(
+                "INSERT INTO resolved_views(vulnerability_id, computed_at, view_json) VALUES (?, ?, ?) ON CONFLICT(vulnerability_id) DO UPDATE SET computed_at=excluded.computed_at, view_json=excluded.view_json",
+                (vulnerability_id, view["computed_at"], json.dumps(view, ensure_ascii=False, sort_keys=True)),
+            )
         return view
 
 

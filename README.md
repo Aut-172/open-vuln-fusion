@@ -19,7 +19,7 @@ python -m vuln_aggregator --db data/vulns.db --raw-dir raw export CVE-2025-43346
 python -m vuln_aggregator --db data/vulns.db --raw-dir raw serve --host 127.0.0.1 --port 8000
 ```
 
-API：`GET /health`、`GET /vulnerabilities/{identifier}`、`GET /records/{source}/{record_id}/revisions`。仅在可信的本机环境启动；服务默认绑定 `127.0.0.1`，无身份认证，不应直接暴露在公网。
+API：`GET /health`、`GET /vulnerabilities/{identifier}`、`GET /records/{source}/{record_id}/revisions`。查询即时组装视图，不刷新数据库中的视图缓存；服务启动时仍会初始化数据库。仅在可信的本机环境启动；服务默认绑定 `127.0.0.1`，无身份认证，不应直接暴露在公网。
 
 ## 数据同步
 

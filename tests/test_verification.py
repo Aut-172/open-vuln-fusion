@@ -271,11 +271,20 @@ class VerificationTests(unittest.TestCase):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                with urlopen(f"http://127.0.0.1:{server.server_port}/vulnerabilities/CVE-2026-0012") as response:
-                    views = json.load(response)
+                with db.connect() as connection:
+                    previous = connection.execute("SELECT computed_at, view_json FROM resolved_views").fetchone()
+                with db.connect() as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    with urlopen(f"http://127.0.0.1:{server.server_port}/vulnerabilities/CVE-2026-0012") as response:
+                        views = json.load(response)
+                    with urlopen(f"http://127.0.0.1:{server.server_port}/records/osv/OSV-2026-12/revisions") as response:
+                        self.assertEqual(len(json.load(response)), 1)
                 self.assertEqual(len(views), 1)
                 self.assertEqual(views[0]["sources"][0]["record_id"], "OSV-2026-12")
                 self.assertTrue(Path(views[0]["sources"][0]["raw_path"]).is_file())
+                with db.connect() as connection:
+                    current = connection.execute("SELECT computed_at, view_json FROM resolved_views").fetchone()
+                self.assertEqual(tuple(previous), tuple(current))
             finally:
                 server.shutdown()
                 server.server_close()
