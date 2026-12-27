@@ -165,16 +165,26 @@ def _persist_osv_relations(connection: sqlite3.Connection, source_record_id: str
     if not row or row["source"] != "osv":
         return
     payload = json.loads(row["normalized_json"])
+    desired: set[tuple[str, str]] = set()
     for relation_type in ("upstream", "related"):
         for related in payload.get(relation_type, []) or []:
             if isinstance(related, dict):
                 related = related.get("id") or related.get("value")
             if not related:
                 continue
-            connection.execute(
-                "INSERT OR IGNORE INTO source_relations(id, source_record_id, related_source, related_record_id, relation_type, raw_json) VALUES (?, ?, 'osv', ?, ?, ?)",
-                (str(uuid4()), source_record_id, str(related), relation_type, json.dumps({relation_type: related})),
-            )
+            desired.add((relation_type, str(related)))
+    existing = list(connection.execute(
+        "SELECT relation_type, related_record_id FROM source_relations WHERE source_record_id=?",
+        (source_record_id,),
+    ))
+    if len(existing) == len(desired) and {(row[0], row[1]) for row in existing} == desired:
+        return
+    connection.execute("DELETE FROM source_relations WHERE source_record_id=?", (source_record_id,))
+    for relation_type, related in sorted(desired):
+        connection.execute(
+            "INSERT INTO source_relations(id, source_record_id, related_source, related_record_id, relation_type, raw_json) VALUES (?, ?, 'osv', ?, ?, ?)",
+            (str(uuid4()), source_record_id, related, relation_type, json.dumps({relation_type: related})),
+        )
 
 
 def generate_hard_decisions(db: Database, source_record_id: str) -> list[dict[str, Any]]:

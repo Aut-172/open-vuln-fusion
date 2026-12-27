@@ -100,6 +100,45 @@ class VerificationTests(unittest.TestCase):
                                  ("failed", "database is locked", 0))
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM quarantined_records").fetchone()[0], 0)
 
+    def test_raw_file_failure_is_not_quarantined(self) -> None:
+        class Source(Connector):
+            source = "osv"
+
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            payload = {"id": "OSV-2026-raw-failure"}
+            record = FetchedRecord(envelope_from_payload("osv", payload), json.dumps(payload).encode())
+            with patch.object(db, "save_raw", side_effect=PermissionError("file blocked")):
+                with self.assertRaisesRegex(PermissionError, "file blocked"):
+                    sync_records(db, Source(), [record], cursor_value="2026-12-14T01:00:00Z")
+            with db.connect() as connection:
+                self.assertEqual(connection.execute("SELECT status FROM sync_runs").fetchone()[0], "failed")
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM quarantined_records").fetchone()[0], 0)
+            self.assertIsNone(db.cursor("osv"))
+
+    def test_osv_relations_follow_current_revision_without_duplicates(self) -> None:
+        with TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")
+            def ingest(payload):
+                return ingest_record(db, FetchedRecord(
+                    envelope_from_payload("osv", payload), json.dumps(payload).encode()
+                ))
+            original = {"id": "OSV-2026-relations", "upstream": ["OSV-old"], "related": ["CVE-2026-1234"]}
+            first = ingest(original)
+            ingest(original)
+            with db.connect() as connection:
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM source_relations WHERE source_record_id=?", (first["source_record_id"],)
+                ).fetchone()[0], 2)
+            ingest({"id": "OSV-2026-relations", "related": ["CVE-2026-5678"]})
+            with db.connect() as connection:
+                relations = list(connection.execute(
+                    "SELECT relation_type, related_record_id FROM source_relations WHERE source_record_id=?",
+                    (first["source_record_id"],),
+                ))
+            self.assertEqual([(row[0], row[1]) for row in relations], [("related", "CVE-2026-5678")])
+            self.assertEqual(len(db.revisions("osv", "OSV-2026-relations")), 2)
+
     def test_old_revision_identifier_is_not_current_match(self) -> None:
         with TemporaryDirectory() as directory:
             db = Database(Path(directory) / "db.sqlite", Path(directory) / "raw")

@@ -52,7 +52,7 @@ def sync_records(db: Database, connector: Connector, records: Iterable[FetchedRe
                         stats["created"] += 1
                     elif result["status"] == "updated":
                         stats["updated"] += 1
-                except sqlite3.OperationalError:
+                except (sqlite3.OperationalError, OSError, MemoryError):
                     raise
                 except Exception as exc:
                     db.quarantine(connector.source, record.envelope.record_id, str(exc), record.envelope.payload, run_id)
